@@ -1,0 +1,744 @@
+# Copyright 2026 gles-on-webgpu authors
+#
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+#
+# CMake port of the subset of ANGLE's GN build that is needed to produce a
+# GLES/EGL library backed by WebGPU (Dawn).
+#
+# The source lists are transcribed from:
+#   BUILD.gn, src/libGLESv2.gni, src/compiler.gni
+#   src/libANGLE/renderer/wgpu/BUILD.gn + wgpu_sources.gni
+# for the Linux-only, WebGPU-only configuration:
+#   angle_enable_wgpu=true, everything else disabled, capture disabled,
+#   Rust IR translator disabled.
+#
+# Targets produced (all static):
+#   angle_common, angle_common_shader_state, angle_preprocessor,
+#   angle_translator, angle_translator_headers, angle_image_util,
+#   angle_gpu_info_util, angle_version_info, angle_gl_enum_utils,
+#   angle_frame_capture_mock, angle_wgpu_backend, libANGLE,
+#   libGLESv2, libEGL, gles-on-webgpu (aggregate)
+
+# ---------------------------------------------------------------------------
+# Generated headers
+# ---------------------------------------------------------------------------
+file(MAKE_DIRECTORY "${ANGLE_GEN_DIR}")
+
+set(_program_version_inputs "${ANGLE_GEN_DIR}/program_version_inputs.txt")
+file(WRITE "${_program_version_inputs}" "")
+
+add_custom_command(
+    OUTPUT "${ANGLE_GEN_DIR}/angle_commit.h"
+    COMMAND ${CMAKE_COMMAND} -E env "ANGLE_UPSTREAM_HASH=gles-on-webgpu"
+            "${Python3_EXECUTABLE}" "${ANGLE_DIR}/src/commit_id.py"
+            gen "${ANGLE_GEN_DIR}/angle_commit.h"
+    DEPENDS "${ANGLE_DIR}/src/commit_id.py"
+    COMMENT "Generating angle_commit.h"
+    VERBATIM)
+
+add_custom_command(
+    OUTPUT "${ANGLE_GEN_DIR}/ANGLEShaderProgramVersion.h"
+    COMMAND "${Python3_EXECUTABLE}" "${ANGLE_DIR}/src/program_serialize_data_version.py"
+            "${ANGLE_GEN_DIR}/ANGLEShaderProgramVersion.h" "${_program_version_inputs}"
+    DEPENDS "${ANGLE_DIR}/src/program_serialize_data_version.py" "${_program_version_inputs}"
+    COMMENT "Generating ANGLEShaderProgramVersion.h"
+    VERBATIM)
+
+add_custom_target(angle_generated_headers DEPENDS
+    "${ANGLE_GEN_DIR}/angle_commit.h"
+    "${ANGLE_GEN_DIR}/ANGLEShaderProgramVersion.h")
+
+# ---------------------------------------------------------------------------
+# Common compile settings for every ANGLE target
+# ---------------------------------------------------------------------------
+set(ANGLE_INTERNAL_INCLUDE_DIRS
+    "${ANGLE_DIR}/include"
+    "${ANGLE_DIR}/src"
+    "${ANGLE_GEN_DIR}"
+    "${ANGLE_DIR}/src/common/base"
+    "${ANGLE_DIR}/src/common/third_party/xxhash")
+
+# Mirrors ANGLE's internal_config + angle_static_config + angle_common_config.
+set(ANGLE_INTERNAL_DEFINES
+    ANGLE_STATIC=1
+    ANGLE_EXPORT=
+    ANGLE_UTIL_EXPORT=
+    EGLAPI=
+    GL_APICALL=
+    GL_API=
+    ANGLE_IS_LINUX
+    EGL_NO_X11
+    ANGLE_OUTSIDE_WEBKIT)
+
+# X11 window surfaces (used by the GLFW example). Mirrors ANGLE's
+# libANGLE_config / internal_config which define ANGLE_USE_X11.
+if(GLES_ON_WEBGPU_ENABLE_X11)
+    list(APPEND ANGLE_INTERNAL_DEFINES ANGLE_USE_X11)
+    set(GLES_ON_WEBGPU_X11_LIBS "")
+    if(TARGET X11::X11)
+        set(GLES_ON_WEBGPU_X11_LIBS X11::X11)
+    endif()
+else()
+    set(GLES_ON_WEBGPU_X11_LIBS "")
+endif()
+
+# ---------------------------------------------------------------------------
+# Patches against the vendored ANGLE sources
+#
+# The vendored files are kept byte-identical to upstream: when a fix is needed,
+# a patched copy is generated into the build tree and compiled instead. Every
+# patch matches on exact text and configure fails loudly if that text is gone,
+# so refreshing the vendored sources cannot silently drop a fix.
+#
+# The patches fall into two groups:
+#
+#   * Backend patches - fix the wgpu backend in the WebGPU-only configuration,
+#     which ANGLE's own build never exercises. They are needed with every
+#     compiler and on every platform.
+#   * Toolchain patches - workarounds for a specific compiler / standard library.
+# ---------------------------------------------------------------------------
+set(GLES_ON_WEBGPU_PATCH_DIR "${CMAKE_BINARY_DIR}/patched_sources")
+file(MAKE_DIRECTORY "${GLES_ON_WEBGPU_PATCH_DIR}")
+
+function(angle_patched_source rel_path search replace out_var)
+    set(_src "${ANGLE_DIR}/${rel_path}")
+    file(READ "${_src}" _contents)
+    string(FIND "${_contents}" "${search}" _pos)
+    if(_pos EQUAL -1)
+        message(FATAL_ERROR
+            "The patch for ${rel_path} no longer applies. "
+            "The ANGLE source may have changed; please update cmake/angle.cmake.")
+    endif()
+    string(REPLACE "${search}" "${replace}" _patched "${_contents}")
+    string(REPLACE "/" "_" _name "${rel_path}")
+    set(_out "${GLES_ON_WEBGPU_PATCH_DIR}/${_name}")
+    file(WRITE "${_out}" "${_patched}")
+    set(${out_var} "${_out}" PARENT_SCOPE)
+endfunction()
+
+# Returns the source to compile for rel_path, applying whichever patches apply.
+function(angle_portable_source rel_path out_var)
+    # --- Backend patches: needed with every compiler ------------------------
+    if(rel_path STREQUAL "src/libANGLE/Display.cpp")
+        # A WebGPU-only build defines none of the backends that ANGLE uses to
+        # pick a default platform type, so add one for the wgpu backend.
+        angle_patched_source("${rel_path}"
+            "#elif defined(ANGLE_ENABLE_NULL)\n    return EGL_PLATFORM_ANGLE_TYPE_NULL_ANGLE;\n#else\n#    error No default ANGLE platform type"
+            "#elif defined(ANGLE_ENABLE_WGPU)\n    return EGL_PLATFORM_ANGLE_TYPE_WEBGPU_ANGLE;\n#elif defined(ANGLE_ENABLE_NULL)\n    return EGL_PLATFORM_ANGLE_TYPE_NULL_ANGLE;\n#else\n#    error No default ANGLE platform type"
+            _patched)
+        set(${out_var} "${_patched}" PARENT_SCOPE)
+        return()
+    endif()
+    if(rel_path STREQUAL "src/libANGLE/renderer/wgpu/DisplayWgpu.cpp")
+        # The backend advertises maxPBufferWidth/Height = 0, which makes every
+        # eglCreatePbufferSurface() fail (0 means "no pbuffer may be larger than
+        # 0"). Advertise a usable limit instead.
+        angle_patched_source("${rel_path}"
+            "    config.maxPBufferWidth       = 0;\n    config.maxPBufferHeight      = 0;\n    config.maxPBufferPixels      = 0;"
+            "    config.maxPBufferWidth       = 16384;\n    config.maxPBufferHeight      = 16384;\n    config.maxPBufferPixels      = 16384 * 16384;"
+            _patched)
+        set(${out_var} "${_patched}" PARENT_SCOPE)
+        return()
+    endif()
+    if(rel_path STREQUAL "src/libANGLE/renderer/wgpu/wgpu_utils.cpp")
+        # MAX_COMBINED_SHADER_OUTPUT_RESOURCES is hard-coded to 0, so any
+        # fragment shader that writes an output fails to link. The spec requires
+        # it to be at least MAX_DRAW_BUFFERS.
+        angle_patched_source("${rel_path}"
+            "    glCaps->maxCombinedShaderOutputResources = 0;"
+            "    glCaps->maxCombinedShaderOutputResources = glCaps->maxDrawBuffers;"
+            _patched)
+        set(${out_var} "${_patched}" PARENT_SCOPE)
+        return()
+    endif()
+
+    # --- Toolchain patches --------------------------------------------------
+    # TODO(portability): the two below are verified with GCC/libstdc++ only.
+    # Clang against libstdc++ hits the same two errors and needs them as well,
+    # while Clang against libc++ and MSVC do not. Widen this condition (or
+    # detect the standard library, e.g. by testing whether <__config> exists)
+    # once those toolchains are actually built.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        if(rel_path STREQUAL "src/compiler/translator/IntermNode.cpp")
+            # GCC cannot deduce StrictNumeric's conversion operator in `new T[n]`.
+            angle_patched_source("${rel_path}"
+                "checkedArraySize.ValueOrDie()"
+                "static_cast<size_t>(checkedArraySize.ValueOrDie())"
+                _patched)
+            set(${out_var} "${_patched}" PARENT_SCOPE)
+            return()
+        endif()
+        if(rel_path STREQUAL "src/libANGLE/renderer/wgpu/FramebufferWgpu.cpp")
+            # <__config> is a libc++ internal header and does not exist in
+            # libstdc++; the file does not actually need it.
+            angle_patched_source("${rel_path}"
+                "#include <__config>\n"
+                "// <__config> (a libc++ internal header) was included here; it is unavailable with libstdc++ and unused.\n"
+                _patched)
+            set(${out_var} "${_patched}" PARENT_SCOPE)
+            return()
+        endif()
+    endif()
+
+    set(${out_var} "${ANGLE_DIR}/${rel_path}" PARENT_SCOPE)
+endfunction()
+
+# Rewrites an absolute source list, substituting patched copies where needed.
+function(angle_make_portable list_var)
+    set(_result "")
+    foreach(_abs IN LISTS ${list_var})
+        string(REPLACE "${ANGLE_DIR}/" "" _rel "${_abs}")
+        angle_portable_source("${_rel}" _new)
+        list(APPEND _result "${_new}")
+    endforeach()
+    set(${list_var} "${_result}" PARENT_SCOPE)
+endfunction()
+
+function(angle_apply_defaults target)
+    target_include_directories(${target} PUBLIC ${ANGLE_INTERNAL_INCLUDE_DIRS})
+    target_compile_definitions(${target} PUBLIC ${ANGLE_INTERNAL_DEFINES})
+    target_compile_features(${target} PUBLIC cxx_std_20)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        # ANGLE relies on transitive standard library includes that libstdc++
+        # does not provide. See cmake/angle_gcc_compat.h. Only C++ sources get
+        # this; the compat header is not valid C.
+        target_compile_options(${target} PRIVATE
+            "$<$<COMPILE_LANGUAGE:CXX>:-include>"
+            "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_LIST_DIR}/angle_gcc_compat.h>")
+    endif()
+    add_dependencies(${target} angle_generated_headers)
+endfunction()
+
+# Prefix relative source paths (as written in ANGLE's .gni files) with the
+# ANGLE checkout root and store the result back into the given variable.
+function(angle_abs_sources var)
+    set(_result "")
+    foreach(_file IN LISTS ${var})
+        list(APPEND _result "${ANGLE_DIR}/${_file}")
+    endforeach()
+    set(${var} "${_result}" PARENT_SCOPE)
+endfunction()
+
+# Same, for a list passed by value (used for the small inline targets).
+function(angle_abs_list out_var)
+    set(_result "")
+    foreach(_file ${ARGN})
+        list(APPEND _result "${ANGLE_DIR}/${_file}")
+    endforeach()
+    set(${out_var} "${_result}" PARENT_SCOPE)
+endfunction()
+
+# ---------------------------------------------------------------------------
+# angle_common
+# ---------------------------------------------------------------------------
+set(ANGLE_COMMON_SOURCES
+    src/common/Float16ToFloat32.cpp
+    src/common/MemoryBuffer.cpp
+    src/common/PackedEGLEnums_autogen.cpp
+    src/common/PackedEnums.cpp
+    src/common/PackedGLEnums_autogen.cpp
+    src/common/PoolAlloc.cpp
+    src/common/SimpleMutex.cpp
+    src/common/WorkerThread.cpp
+    src/common/aligned_memory.cpp
+    src/common/android_util.cpp
+    src/common/angleutils.cpp
+    src/common/base/anglebase/sha1.cc
+    src/common/base/anglebase/trace_event/trace_categories.cc
+    src/common/debug.cpp
+    src/common/entry_points_enum_autogen.cpp
+    src/common/event_tracer.cpp
+    src/common/mathutil.cpp
+    src/common/matrix_utils.cpp
+    src/common/platform_helpers.cpp
+    src/common/string_utils.cpp
+    src/common/system_utils.cpp
+    src/common/tls.cpp
+    src/common/uniform_type_info_autogen.cpp
+    src/common/utilities.cpp
+    # Linux / POSIX
+    src/common/backtrace_utils_noop.cpp
+    src/common/system_utils_linux.cpp
+    src/common/system_utils_posix.cpp
+    src/common/linux/window_system.cpp
+    # third party
+    src/common/third_party/xxhash/xxhash.c)
+angle_abs_sources(ANGLE_COMMON_SOURCES)
+angle_make_portable(ANGLE_COMMON_SOURCES)
+
+add_library(angle_common STATIC ${ANGLE_COMMON_SOURCES})
+angle_apply_defaults(angle_common)
+target_include_directories(angle_common PUBLIC
+    "${ANGLE_DIR}/src/common/third_party/xxhash")
+target_link_libraries(angle_common PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+
+add_library(angle_common_shader_state STATIC
+    "${ANGLE_DIR}/src/common/CompiledShaderState.cpp")
+angle_apply_defaults(angle_common_shader_state)
+target_link_libraries(angle_common_shader_state PUBLIC angle_common)
+
+# ---------------------------------------------------------------------------
+# angle_preprocessor
+# ---------------------------------------------------------------------------
+angle_abs_list(_preprocessor_srcs
+    src/compiler/preprocessor/DiagnosticsBase.cpp
+    src/compiler/preprocessor/DirectiveHandlerBase.cpp
+    src/compiler/preprocessor/DirectiveParser.cpp
+    src/compiler/preprocessor/Input.cpp
+    src/compiler/preprocessor/Lexer.cpp
+    src/compiler/preprocessor/Macro.cpp
+    src/compiler/preprocessor/MacroExpander.cpp
+    src/compiler/preprocessor/Preprocessor.cpp
+    src/compiler/preprocessor/Token.cpp
+    src/compiler/preprocessor/preprocessor_lex_autogen.cpp
+    src/compiler/preprocessor/preprocessor_tab_autogen.cpp)
+add_library(angle_preprocessor STATIC ${_preprocessor_srcs})
+angle_apply_defaults(angle_preprocessor)
+target_link_libraries(angle_preprocessor PUBLIC angle_common)
+
+# ---------------------------------------------------------------------------
+# translator  (GLSL ES front-end + WGSL back-end)
+# ---------------------------------------------------------------------------
+set(ANGLE_TRANSLATOR_SOURCES
+    src/compiler/translator/BaseTypes.cpp
+    src/compiler/translator/BuiltInFunctionEmulator.cpp
+    src/compiler/translator/CallDAG.cpp
+    src/compiler/translator/CodeGen.cpp
+    src/compiler/translator/CollectVariables.cpp
+    src/compiler/translator/Compiler.cpp
+    src/compiler/translator/ConstantUnion.cpp
+    src/compiler/translator/Declarator.cpp
+    src/compiler/translator/Diagnostics.cpp
+    src/compiler/translator/DirectiveHandler.cpp
+    src/compiler/translator/ExtensionBehavior.cpp
+    src/compiler/translator/FlagStd140Structs.cpp
+    src/compiler/translator/FunctionLookup.cpp
+    src/compiler/translator/HashNames.cpp
+    src/compiler/translator/ImmutableStringBuilder.cpp
+    src/compiler/translator/InfoSink.cpp
+    src/compiler/translator/Initialize.cpp
+    src/compiler/translator/IntermNode.cpp
+    src/compiler/translator/IntermRebuild.cpp
+    src/compiler/translator/IsASTDepthBelowLimit.cpp
+    src/compiler/translator/Name.cpp
+    src/compiler/translator/Operator.cpp
+    src/compiler/translator/OutputTree.cpp
+    src/compiler/translator/ParseContext.cpp
+    src/compiler/translator/PoolAlloc.cpp
+    src/compiler/translator/QualifierTypes.cpp
+    src/compiler/translator/ShaderLang.cpp
+    src/compiler/translator/ShaderVars.cpp
+    src/compiler/translator/SizeClipCullDistance.cpp
+    src/compiler/translator/Symbol.cpp
+    src/compiler/translator/SymbolTable.cpp
+    src/compiler/translator/SymbolUniqueId.cpp
+    src/compiler/translator/Types.cpp
+    src/compiler/translator/ValidateAST.cpp
+    src/compiler/translator/ValidateGlobalInitializer.cpp
+    src/compiler/translator/ValidateVaryingLocations.cpp
+    src/compiler/translator/VariablePacker.cpp
+    src/compiler/translator/blocklayout.cpp
+    src/compiler/translator/glslang_lex_autogen.cpp
+    src/compiler/translator/glslang_tab_autogen.cpp
+    src/compiler/translator/util.cpp
+    # Built-in symbol tables (always compiled).
+    src/compiler/translator/ImmutableString_autogen.cpp
+    src/compiler/translator/SymbolTable_autogen.cpp
+    # tree_ops (backend independent)
+    src/compiler/translator/tree_ops/AddDefaultReturnStatements.cpp
+    src/compiler/translator/tree_ops/ClampFragDepth.cpp
+    src/compiler/translator/tree_ops/ClampIndirectIndices.cpp
+    src/compiler/translator/tree_ops/ClampPointSize.cpp
+    src/compiler/translator/tree_ops/DeclareAndInitBuiltinsForInstancedMultiview.cpp
+    src/compiler/translator/tree_ops/DeclarePerVertexBlocks.cpp
+    src/compiler/translator/tree_ops/DeferGlobalInitializers.cpp
+    src/compiler/translator/tree_ops/EmulateGLFragColorBroadcast.cpp
+    src/compiler/translator/tree_ops/EmulateMultiDrawShaderBuiltins.cpp
+    src/compiler/translator/tree_ops/FoldExpressions.cpp
+    src/compiler/translator/tree_ops/GatherDefaultUniforms.cpp
+    src/compiler/translator/tree_ops/InitializeVariables.cpp
+    src/compiler/translator/tree_ops/MonomorphizeUnsupportedFunctions.cpp
+    src/compiler/translator/tree_ops/PreTransformTextureCubeGradDerivatives.cpp
+    src/compiler/translator/tree_ops/PruneEmptyCases.cpp
+    src/compiler/translator/tree_ops/PruneNoOps.cpp
+    src/compiler/translator/tree_ops/RecordConstantPrecision.cpp
+    src/compiler/translator/tree_ops/ReduceInterfaceBlocks.cpp
+    src/compiler/translator/tree_ops/RemoveArrayLengthMethod.cpp
+    src/compiler/translator/tree_ops/RemoveAtomicCounterBuiltins.cpp
+    src/compiler/translator/tree_ops/RemoveDynamicIndexing.cpp
+    src/compiler/translator/tree_ops/RemoveInactiveInterfaceVariables.cpp
+    src/compiler/translator/tree_ops/RemoveInvariantDeclaration.cpp
+    src/compiler/translator/tree_ops/RemoveUnreferencedVariables.cpp
+    src/compiler/translator/tree_ops/RemoveUnusedFramebufferFetch.cpp
+    src/compiler/translator/tree_ops/RewriteArrayOfArrayOfOpaqueUniforms.cpp
+    src/compiler/translator/tree_ops/RewriteAtomicCounters.cpp
+    src/compiler/translator/tree_ops/RewriteDfdy.cpp
+    src/compiler/translator/tree_ops/RewritePixelLocalStorage.cpp
+    src/compiler/translator/tree_ops/RewriteStructSamplers.cpp
+    src/compiler/translator/tree_ops/RewriteTexelFetchOffset.cpp
+    src/compiler/translator/tree_ops/ScalarizeVecAndMatConstructorArgs.cpp
+    src/compiler/translator/tree_ops/SeparateDeclarations.cpp
+    src/compiler/translator/tree_ops/SimplifyLoopConditions.cpp
+    src/compiler/translator/tree_ops/SplitSequenceOperator.cpp
+    src/compiler/translator/tree_ops/UseGeneratedNamesForAnonymousStructs.cpp
+    # tree_util
+    src/compiler/translator/tree_util/DriverUniform.cpp
+    src/compiler/translator/tree_util/FindFunction.cpp
+    src/compiler/translator/tree_util/FindMain.cpp
+    src/compiler/translator/tree_util/FindPreciseNodes.cpp
+    src/compiler/translator/tree_util/FindSymbolNode.cpp
+    src/compiler/translator/tree_util/IntermNodePatternMatcher.cpp
+    src/compiler/translator/tree_util/IntermNode_util.cpp
+    src/compiler/translator/tree_util/IntermTraverse.cpp
+    src/compiler/translator/tree_util/ReplaceArrayOfMatrixVarying.cpp
+    src/compiler/translator/tree_util/ReplaceClipCullDistanceVariable.cpp
+    src/compiler/translator/tree_util/ReplaceShadowingVariables.cpp
+    src/compiler/translator/tree_util/ReplaceVariable.cpp
+    src/compiler/translator/tree_util/RewriteSampleMaskVariable.cpp
+    src/compiler/translator/tree_util/RunAtTheBeginningOfShader.cpp
+    src/compiler/translator/tree_util/RunAtTheEndOfShader.cpp
+    # WGSL back-end (angle_translator_lib_wgsl_sources)
+    src/compiler/translator/tree_ops/wgsl/EmulateMutableFunctionParams.cpp
+    src/compiler/translator/tree_ops/wgsl/PullExpressionsIntoFunctions.cpp
+    src/compiler/translator/tree_ops/wgsl/RewriteMixedTypeMathExprs.cpp
+    src/compiler/translator/tree_ops/wgsl/RewriteMultielementSwizzleAssignment.cpp
+    src/compiler/translator/wgsl/OutputUniformBlocks.cpp
+    src/compiler/translator/wgsl/RewritePipelineVariables.cpp
+    src/compiler/translator/wgsl/TranslatorWGSL.cpp
+    src/compiler/translator/wgsl/Utils.cpp
+    src/compiler/translator/wgsl/WGSLProgramPrelude.cpp)
+angle_abs_sources(ANGLE_TRANSLATOR_SOURCES)
+angle_make_portable(ANGLE_TRANSLATOR_SOURCES)
+
+add_library(angle_translator STATIC ${ANGLE_TRANSLATOR_SOURCES})
+angle_apply_defaults(angle_translator)
+target_compile_definitions(angle_translator PUBLIC ANGLE_ENABLE_WGPU)
+target_link_libraries(angle_translator PUBLIC
+    angle_common
+    angle_common_shader_state
+    angle_preprocessor
+    angle_version_info)
+
+add_library(angle_translator_headers INTERFACE)
+target_include_directories(angle_translator_headers INTERFACE
+    "${ANGLE_DIR}/include" "${ANGLE_DIR}/src" "${ANGLE_GEN_DIR}")
+
+# ---------------------------------------------------------------------------
+# angle_image_util
+# ---------------------------------------------------------------------------
+angle_abs_list(_image_util_srcs
+    src/image_util/copyimage.cpp
+    src/image_util/imageformats.cpp
+    src/image_util/loadimage.cpp
+    src/image_util/loadimage_astc.cpp
+    src/image_util/loadimage_etc.cpp
+    src/image_util/loadimage_paletted.cpp
+    src/image_util/storeimage_paletted.cpp
+    src/image_util/AstcDecompressorNoOp.cpp)
+add_library(angle_image_util STATIC ${_image_util_srcs})
+angle_apply_defaults(angle_image_util)
+target_link_libraries(angle_image_util PUBLIC angle_common)
+
+# ---------------------------------------------------------------------------
+# angle_gpu_info_util
+# ---------------------------------------------------------------------------
+angle_abs_list(_gpu_info_util_srcs
+    src/gpu_info_util/SystemInfo.cpp
+    src/gpu_info_util/SystemInfo_linux.cpp)
+add_library(angle_gpu_info_util STATIC ${_gpu_info_util_srcs})
+angle_apply_defaults(angle_gpu_info_util)
+target_link_libraries(angle_gpu_info_util PUBLIC angle_common)
+
+# ---------------------------------------------------------------------------
+# angle_version_info
+# ---------------------------------------------------------------------------
+angle_abs_list(_version_info_srcs src/common/angle_version_info.cpp)
+add_library(angle_version_info STATIC ${_version_info_srcs})
+angle_apply_defaults(angle_version_info)
+target_link_libraries(angle_version_info PUBLIC angle_translator_headers)
+
+# ---------------------------------------------------------------------------
+# angle_gl_enum_utils
+# ---------------------------------------------------------------------------
+angle_abs_list(_gl_enum_utils_srcs
+    src/common/gl_enum_utils.cpp
+    src/common/gl_enum_utils_autogen.cpp)
+add_library(angle_gl_enum_utils STATIC ${_gl_enum_utils_srcs})
+angle_apply_defaults(angle_gl_enum_utils)
+target_link_libraries(angle_gl_enum_utils PUBLIC angle_common)
+
+# ---------------------------------------------------------------------------
+# Frame capture (disabled -> mock implementations)
+# ---------------------------------------------------------------------------
+angle_abs_list(_capture_mock_srcs
+    src/libANGLE/capture/FrameCapture_mock.cpp
+    src/libANGLE/capture/serialize_mock.cpp)
+add_library(angle_frame_capture_mock STATIC ${_capture_mock_srcs})
+angle_apply_defaults(angle_frame_capture_mock)
+target_compile_definitions(angle_frame_capture_mock PUBLIC ANGLE_CAPTURE_ENABLED=0)
+target_link_libraries(angle_frame_capture_mock PUBLIC angle_common)
+
+# ---------------------------------------------------------------------------
+# zlib + Chromium's portable compression helpers.
+# libANGLE always needs these for its shader-program blob cache (see
+# MemoryProgramCache.cpp / BlobCache.cpp), independently of frame capture.
+# ---------------------------------------------------------------------------
+angle_abs_list(_zlib_srcs
+    thirdparty/zlib/adler32.c
+    thirdparty/zlib/compress.c
+    thirdparty/zlib/crc32.c
+    thirdparty/zlib/deflate.c
+    thirdparty/zlib/infback.c
+    thirdparty/zlib/inffast.c
+    thirdparty/zlib/inflate.c
+    thirdparty/zlib/inftrees.c
+    thirdparty/zlib/trees.c
+    thirdparty/zlib/uncompr.c
+    thirdparty/zlib/zutil.c)
+add_library(angle_zlib STATIC ${_zlib_srcs})
+target_include_directories(angle_zlib PUBLIC "${ANGLE_DIR}/thirdparty/zlib")
+
+angle_abs_list(_compression_utils_srcs
+    thirdparty/zlib/google/compression_utils_portable.cc)
+add_library(angle_compression_utils STATIC ${_compression_utils_srcs})
+target_include_directories(angle_compression_utils PUBLIC
+    "${ANGLE_DIR}/thirdparty/zlib/google")
+target_link_libraries(angle_compression_utils PUBLIC angle_zlib)
+
+# ---------------------------------------------------------------------------
+# angle_wgpu_backend
+# ---------------------------------------------------------------------------
+set(ANGLE_WGPU_BACKEND_SOURCES
+    src/libANGLE/renderer/wgpu/BufferWgpu.cpp
+    src/libANGLE/renderer/wgpu/CompilerWgpu.cpp
+    src/libANGLE/renderer/wgpu/ContextWgpu.cpp
+    src/libANGLE/renderer/wgpu/DeviceWgpu.cpp
+    src/libANGLE/renderer/wgpu/DisplayWgpu.cpp
+    src/libANGLE/renderer/wgpu/FenceNVWgpu.cpp
+    src/libANGLE/renderer/wgpu/FramebufferWgpu.cpp
+    src/libANGLE/renderer/wgpu/ImageWgpu.cpp
+    src/libANGLE/renderer/wgpu/ProgramExecutableWgpu.cpp
+    src/libANGLE/renderer/wgpu/ProgramPipelineWgpu.cpp
+    src/libANGLE/renderer/wgpu/ProgramWgpu.cpp
+    src/libANGLE/renderer/wgpu/QueryWgpu.cpp
+    src/libANGLE/renderer/wgpu/RenderTargetWgpu.cpp
+    src/libANGLE/renderer/wgpu/RenderbufferWgpu.cpp
+    src/libANGLE/renderer/wgpu/SamplerWgpu.cpp
+    src/libANGLE/renderer/wgpu/ShaderWgpu.cpp
+    src/libANGLE/renderer/wgpu/SurfaceWgpu.cpp
+    src/libANGLE/renderer/wgpu/SyncWgpu.cpp
+    src/libANGLE/renderer/wgpu/TextureWgpu.cpp
+    src/libANGLE/renderer/wgpu/TransformFeedbackWgpu.cpp
+    src/libANGLE/renderer/wgpu/UtilsWgpu.cpp
+    src/libANGLE/renderer/wgpu/VertexArrayWgpu.cpp
+    src/libANGLE/renderer/wgpu/wgpu_command_buffer.cpp
+    src/libANGLE/renderer/wgpu/wgpu_format_table_autogen.cpp
+    src/libANGLE/renderer/wgpu/wgpu_format_utils.cpp
+    src/libANGLE/renderer/wgpu/wgpu_helpers.cpp
+    src/libANGLE/renderer/wgpu/wgpu_pipeline_state.cpp
+    src/libANGLE/renderer/wgpu/wgpu_proc_utils.cpp
+    src/libANGLE/renderer/wgpu/wgpu_utils.cpp
+    src/libANGLE/renderer/wgpu/wgpu_wgsl_util.cpp)
+angle_abs_sources(ANGLE_WGPU_BACKEND_SOURCES)
+if(GLES_ON_WEBGPU_ENABLE_X11)
+    list(APPEND ANGLE_WGPU_BACKEND_SOURCES
+        "${ANGLE_DIR}/src/libANGLE/renderer/wgpu/linux/x11/WindowSurfaceWgpuX11.cpp")
+endif()
+angle_make_portable(ANGLE_WGPU_BACKEND_SOURCES)
+
+add_library(angle_wgpu_backend STATIC ${ANGLE_WGPU_BACKEND_SOURCES})
+angle_apply_defaults(angle_wgpu_backend)
+target_compile_definitions(angle_wgpu_backend PUBLIC
+    ANGLE_ENABLE_WGPU
+    WGPU_SKIP_DECLARATIONS)
+target_link_libraries(angle_wgpu_backend PUBLIC
+    angle_common
+    angle_image_util
+    angle_translator
+    gles-on-webgpu::dawn
+    ${GLES_ON_WEBGPU_X11_LIBS})
+
+# ---------------------------------------------------------------------------
+# libANGLE (GLES/EGL front-end, WebGPU back-end only)
+# ---------------------------------------------------------------------------
+set(LIBANGLE_SOURCES
+    src/libANGLE/AttributeMap.cpp
+    src/libANGLE/BlobCache.cpp
+    src/libANGLE/Buffer.cpp
+    src/libANGLE/Caps.cpp
+    src/libANGLE/Compiler.cpp
+    src/libANGLE/Config.cpp
+    src/libANGLE/Context.cpp
+    src/libANGLE/ContextMutex.cpp
+    src/libANGLE/Context_gles_1_0.cpp
+    src/libANGLE/Debug.cpp
+    src/libANGLE/Device.cpp
+    src/libANGLE/Display.cpp
+    src/libANGLE/EGLSync.cpp
+    src/libANGLE/Error.cpp
+    src/libANGLE/Fence.cpp
+    src/libANGLE/Framebuffer.cpp
+    src/libANGLE/FramebufferAttachment.cpp
+    src/libANGLE/GLES1Renderer.cpp
+    src/libANGLE/GLES1State.cpp
+    src/libANGLE/GlobalMutex.cpp
+    src/libANGLE/HandleAllocator.cpp
+    src/libANGLE/Image.cpp
+    src/libANGLE/ImageIndex.cpp
+    src/libANGLE/IndexRangeCache.cpp
+    src/libANGLE/LoggingAnnotator.cpp
+    src/libANGLE/MemoryObject.cpp
+    src/libANGLE/MemoryProgramCache.cpp
+    src/libANGLE/MemoryShaderCache.cpp
+    src/libANGLE/Observer.cpp
+    src/libANGLE/PixelLocalStorage.cpp
+    src/libANGLE/Platform.cpp
+    src/libANGLE/Program.cpp
+    src/libANGLE/ProgramExecutable.cpp
+    src/libANGLE/ProgramLinkedResources.cpp
+    src/libANGLE/ProgramPipeline.cpp
+    src/libANGLE/Query.cpp
+    src/libANGLE/Renderbuffer.cpp
+    src/libANGLE/ResourceManager.cpp
+    src/libANGLE/Sampler.cpp
+    src/libANGLE/Semaphore.cpp
+    src/libANGLE/Shader.cpp
+    src/libANGLE/ShareGroup.cpp
+    src/libANGLE/State.cpp
+    src/libANGLE/Stream.cpp
+    src/libANGLE/Surface.cpp
+    src/libANGLE/Texture.cpp
+    src/libANGLE/Thread.cpp
+    src/libANGLE/TransformFeedback.cpp
+    src/libANGLE/Uniform.cpp
+    src/libANGLE/VaryingPacking.cpp
+    src/libANGLE/VertexArray.cpp
+    src/libANGLE/VertexAttribute.cpp
+    src/libANGLE/angletypes.cpp
+    src/libANGLE/es3_copy_conversion_table_autogen.cpp
+    src/libANGLE/format_map_autogen.cpp
+    src/libANGLE/formatutils.cpp
+    src/libANGLE/gles_extensions_autogen.cpp
+    src/libANGLE/queryconversions.cpp
+    src/libANGLE/queryutils.cpp
+    src/libANGLE/validationEGL.cpp
+    src/libANGLE/validationES.cpp
+    src/libANGLE/validationES1.cpp
+    src/libANGLE/validationES2.cpp
+    src/libANGLE/validationES3.cpp
+    src/libANGLE/validationES31.cpp
+    src/libANGLE/validationES32.cpp
+    src/libANGLE/validationESEXT.cpp
+    # renderer/ (backend independent)
+    src/libANGLE/renderer/BufferImpl.cpp
+    src/libANGLE/renderer/ContextImpl.cpp
+    src/libANGLE/renderer/DeviceImpl.cpp
+    src/libANGLE/renderer/DisplayImpl.cpp
+    src/libANGLE/renderer/EGLReusableSync.cpp
+    src/libANGLE/renderer/EGLSyncImpl.cpp
+    src/libANGLE/renderer/Format_table_autogen.cpp
+    src/libANGLE/renderer/FramebufferImpl.cpp
+    src/libANGLE/renderer/ImageImpl.cpp
+    src/libANGLE/renderer/ProgramImpl.cpp
+    src/libANGLE/renderer/ProgramPipelineImpl.cpp
+    src/libANGLE/renderer/QueryImpl.cpp
+    src/libANGLE/renderer/RenderbufferImpl.cpp
+    src/libANGLE/renderer/ShaderImpl.cpp
+    src/libANGLE/renderer/SurfaceImpl.cpp
+    src/libANGLE/renderer/TextureImpl.cpp
+    src/libANGLE/renderer/TransformFeedbackImpl.cpp
+    src/libANGLE/renderer/VertexArrayImpl.cpp
+    src/libANGLE/renderer/driver_utils.cpp
+    src/libANGLE/renderer/load_functions_table_autogen.cpp
+    src/libANGLE/renderer/renderer_utils.cpp)
+angle_abs_sources(LIBANGLE_SOURCES)
+angle_make_portable(LIBANGLE_SOURCES)
+
+add_library(libANGLE STATIC ${LIBANGLE_SOURCES})
+angle_apply_defaults(libANGLE)
+target_compile_definitions(libANGLE PUBLIC
+    LIBANGLE_IMPLEMENTATION
+    ANGLE_ENABLE_WGPU
+    ANGLE_ENABLE_EXPLICIT_CONTEXT)
+target_link_libraries(libANGLE PUBLIC
+    angle_common
+    angle_common_shader_state
+    angle_gpu_info_util
+    angle_image_util
+    angle_version_info
+    angle_gl_enum_utils
+    angle_translator
+    angle_translator_headers
+    angle_frame_capture_mock
+    angle_compression_utils
+    angle_wgpu_backend)
+
+# ---------------------------------------------------------------------------
+# GLESv2 / EGL entry points
+# ---------------------------------------------------------------------------
+set(LIBGLESV2_ENTRY_POINT_SOURCES
+    src/libGLESv2/egl_ext_stubs.cpp
+    src/libGLESv2/egl_stubs.cpp
+    src/libGLESv2/egl_stubs_getprocaddress_autogen.cpp
+    src/libGLESv2/entry_points_egl_autogen.cpp
+    src/libGLESv2/entry_points_egl_ext_autogen.cpp
+    src/libGLESv2/entry_points_gles_1_0_autogen.cpp
+    src/libGLESv2/entry_points_gles_2_0_autogen.cpp
+    src/libGLESv2/entry_points_gles_3_0_autogen.cpp
+    src/libGLESv2/entry_points_gles_3_1_autogen.cpp
+    src/libGLESv2/entry_points_gles_3_2_autogen.cpp
+    src/libGLESv2/entry_points_gles_ext_autogen.cpp
+    src/libGLESv2/entry_points_gles_ext_explicit_context_autogen.cpp
+    src/libGLESv2/global_state.cpp
+    src/libGLESv2/libGLESv2_autogen.cpp
+    src/libEGL/libEGL_autogen.cpp)
+angle_abs_sources(LIBGLESV2_ENTRY_POINT_SOURCES)
+angle_make_portable(LIBGLESV2_ENTRY_POINT_SOURCES)
+
+add_library(GLESv2_EGL STATIC ${LIBGLESV2_ENTRY_POINT_SOURCES})
+angle_apply_defaults(GLESv2_EGL)
+target_compile_definitions(GLESv2_EGL PUBLIC
+    LIBGLESV2_IMPLEMENTATION
+    ANGLE_ENABLE_WGPU
+    ANGLE_ENABLE_EXPLICIT_CONTEXT
+    GL_GLES_PROTOTYPES=1
+    EGL_EGL_PROTOTYPES=1
+    GL_GLEXT_PROTOTYPES
+    EGL_EGLEXT_PROTOTYPES)
+target_link_libraries(GLESv2_EGL PUBLIC libANGLE)
+
+# Convenience aliases matching the ANGLE library names.
+add_library(libGLESv2 ALIAS GLESv2_EGL)
+add_library(libEGL ALIAS GLESv2_EGL)
+
+# Aggregate target: link this to get the whole GLES-on-WebGPU stack.
+#
+# ANGLE's static libraries reference each other in both directions (the wgpu
+# backend implements interfaces declared in libANGLE, while libANGLE calls into
+# the backend), which a plain ordered link line cannot resolve. Using
+# LINK_GROUP/RESCAN makes the linker re-scan the archives until all symbols are
+# resolved.
+set(GLES_ON_WEBGPU_STATIC_LIBS
+    GLESv2_EGL
+    libANGLE
+    angle_wgpu_backend
+    angle_translator
+    angle_preprocessor
+    angle_common
+    angle_common_shader_state
+    angle_image_util
+    angle_gpu_info_util
+    angle_version_info
+    angle_gl_enum_utils
+    angle_frame_capture_mock
+    angle_compression_utils
+    angle_zlib)
+
+add_library(gles-on-webgpu INTERFACE)
+target_link_libraries(gles-on-webgpu INTERFACE
+    "$<LINK_GROUP:RESCAN,${GLES_ON_WEBGPU_STATIC_LIBS}>"
+    gles-on-webgpu::dawn
+    ${GLES_ON_WEBGPU_X11_LIBS}
+    Threads::Threads
+    ${CMAKE_DL_LIBS})

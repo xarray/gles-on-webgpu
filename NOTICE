@@ -1,0 +1,74 @@
+gles-on-webgpu — notices
+=====================
+
+Licensing
+---------
+
+This project is distributed under the BSD 3-Clause license; see the LICENSE
+file. The license text is the one used by the ANGLE project, from which this
+project is derived.
+
+Provenance
+----------
+
+gles-on-webgpu is a derivative work of ANGLE (https://chromium.googlesource.com/angle/angle),
+Copyright 2018 The ANGLE Project Authors.
+
+  * The sources under include/ and src/ are copied from ANGLE. Only the WebGPU
+    back-end (src/libANGLE/renderer/wgpu) is kept; the D3D, GL, Vulkan, Metal
+    and CL back-ends are not included.
+  * Individual source files retain their original ANGLE copyright headers, which
+    satisfies the source-redistribution condition of the license.
+  * The shader translator under src/compiler is likewise copied from ANGLE and
+    is used here in its "GLSL ES -> WGSL" configuration.
+
+The WebGPU implementation itself is Dawn (https://dawn.googlesource.com/dawn),
+which is not modified by this project and is consumed as a git submodule.
+
+Not an official Google project
+------------------------------
+
+This project is not an official Google project and is neither endorsed by nor
+affiliated with Google, the ANGLE project or the Dawn project. In particular, as
+required by condition 3 of the license, the names of the copyright holders and
+contributors of ANGLE (TransGaming Inc., Google Inc., 3DLabs Inc. Ltd.) are not
+used to endorse or promote this software.
+
+Third-party components — thirdparty/ (git submodules)
+-----------------------------------------------------
+
+Each submodule is an independent repository that ships its own license; the
+terms below are for convenience only, please refer to the LICENSE file inside
+each component for the exact terms.
+
+  dawn                      BSD 3-Clause (Copyright 2017-2026 The Dawn & Tint Authors)
+  abseil-cpp                Apache License 2.0
+  jinja2                    BSD 3-Clause (Copyright 2007 Pallets)
+  spirv-tools               Apache License 2.0
+  spirv-headers             Apache License 2.0 / MIT (The Khronos Group)
+  vulkan-headers            Apache License 2.0 / MIT (The Khronos Group)
+  vulkan-loader             Apache License 2.0
+  vulkan-utility-libraries  Apache License 2.0 (The Khronos Group)
+  glslang                   multiple licenses, see thirdparty/glslang/LICENSES
+  googletest                BSD 3-Clause
+  EGL-Registry              no license file is shipped in the repository
+  OpenGL-Registry           no license file is shipped in the repository
+  zlib                      zlib License
+
+Third-party components — nested inside src/
+-------------------------------------------
+
+Some third-party code is vendored inside the ANGLE sources and is copied along
+with them. It keeps its own license or copyright header in place:
+
+  src/third_party/ceval                  MIT (see src/third_party/ceval/LICENSE)
+  src/common/third_party/xxhash          BSD 2-Clause (see its LICENSE)
+  src/common/base/anglebase/...          Chromium base, retains upstream headers
+  src/common/fuchsia_egl/                retains upstream headers
+  src/common/vulkan/vk_headers.h         The Khronos Group, retains upstream header
+
+Other dependencies
+------------------
+
+The GLFW example (examples/) links against the system GLFW, which is
+distributed under the zlib License. GLFW is not vendored in this repository.

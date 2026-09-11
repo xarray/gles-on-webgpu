@@ -1,0 +1,39 @@
+[submodule "thirdparty/abseil-cpp"]
+	path = thirdparty/abseil-cpp
+	url = https://chromium.googlesource.com/chromium/src/third_party/abseil-cpp
+[submodule "thirdparty/jinja2"]
+	path = thirdparty/jinja2
+	url = https://chromium.googlesource.com/chromium/src/third_party/jinja2
+[submodule "thirdparty/spirv-tools"]
+	path = thirdparty/spirv-tools
+	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/SPIRV-Tools
+[submodule "thirdparty/spirv-headers"]
+	path = thirdparty/spirv-headers
+	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/SPIRV-Headers
+[submodule "thirdparty/vulkan-headers"]
+	path = thirdparty/vulkan-headers
+	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/Vulkan-Headers
+[submodule "thirdparty/vulkan-loader"]
+	path = thirdparty/vulkan-loader
+	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/Vulkan-Loader
+[submodule "thirdparty/vulkan-utility-libraries"]
+	path = thirdparty/vulkan-utility-libraries
+	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/Vulkan-Utility-Libraries
+[submodule "thirdparty/glslang"]
+	path = thirdparty/glslang
+	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/glslang
+[submodule "thirdparty/googletest"]
+	path = thirdparty/googletest
+	url = https://chromium.googlesource.com/external/github.com/google/googletest
+[submodule "thirdparty/EGL-Registry"]
+	path = thirdparty/EGL-Registry
+	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/EGL-Registry
+[submodule "thirdparty/OpenGL-Registry"]
+	path = thirdparty/OpenGL-Registry
+	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/OpenGL-Registry
+[submodule "thirdparty/zlib"]
+	path = thirdparty/zlib
+	url = https://chromium.googlesource.com/chromium/src/third_party/zlib
+[submodule "thirdparty/dawn"]
+	path = thirdparty/dawn
+	url = https://dawn.googlesource.com/dawn

@@ -1,0 +1,128 @@
+# Copyright 2026 gles-on-webgpu authors
+#
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+#
+# gles-on-webgpu: a self-contained GLES/EGL implementation on top of WebGPU.
+#
+# The GLES/EGL front-end, the WebGPU back-end ("wgpu") and the GLSL ES -> WGSL
+# translator are derived from Google's ANGLE and vendored into include/ + src/,
+# so this repository builds without an external ANGLE checkout. Only the WebGPU
+# back-end is kept; the D3D/GL/Vulkan/Metal/CL back-ends are not included.
+#
+# Third-party dependencies (Dawn, zlib, ...) are managed as git submodules under
+# thirdparty/.
+#
+# Usage:
+#   git submodule update --init --recursive
+#   cmake -S . -B out
+#   cmake --build out -j
+#   ctest --test-dir out
+
+cmake_minimum_required(VERSION 3.22)
+
+project(gles-on-webgpu
+    DESCRIPTION "GLES/EGL over WebGPU (Dawn), built from ANGLE"
+    LANGUAGES C CXX)
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
+# ---------------------------------------------------------------------------
+# Layout
+#
+# This project is self-contained:
+#   include/, src/   ANGLE-derived sources (GLES/EGL front-end, wgpu backend,
+#                    GLSL ES -> WGSL translator), vendored into this repository
+#   thirdparty/      third-party dependencies, managed as git submodules
+# ---------------------------------------------------------------------------
+set(ANGLE_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
+    CACHE INTERNAL "Root of the vendored ANGLE sources inside this project")
+set(DAWN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/dawn" CACHE PATH
+    "Path to the Dawn checkout")
+
+set(GLES_ON_WEBGPU_DAWN_INCLUDE_DIRS "" CACHE STRING
+    "Semicolon-separated Dawn include directories (only with GLES_ON_WEBGPU_BUILD_DAWN=OFF)")
+set(GLES_ON_WEBGPU_DAWN_LIBRARIES "" CACHE STRING
+    "Semicolon-separated prebuilt Dawn static libraries (only with GLES_ON_WEBGPU_BUILD_DAWN=OFF)")
+
+option(GLES_ON_WEBGPU_BUILD_DAWN "Build Dawn from source as part of this project" ON)
+option(GLES_ON_WEBGPU_BUILD_TESTS "Build the gles-on-webgpu tests" ON)
+option(GLES_ON_WEBGPU_BUILD_GLFW_EXAMPLE "Build the GLFW window example" ON)
+option(GLES_ON_WEBGPU_ENABLE_X11
+       "Enable X11 window surfaces in the wgpu backend (needed by the GLFW example)" ON)
+option(GLES_ON_WEBGPU_ENABLE_NULL_BACKEND
+       "Keep Dawn's Null backend (useful for headless CI without a Vulkan driver)" ON)
+set(GLES_ON_WEBGPU_VULKAN_ICD "" CACHE FILEPATH
+    "Vulkan ICD json exported as VK_ICD_FILENAMES when running the tests. \
+Leave empty to use the system default; set it (e.g. to the Mesa lavapipe ICD) \
+on machines whose default Vulkan driver cannot create a device.")
+
+if(NOT EXISTS "${ANGLE_DIR}/src/libANGLE/Display.cpp")
+    message(FATAL_ERROR
+        "The vendored ANGLE sources are missing (${ANGLE_DIR}/src/libANGLE). "
+        "This project expects include/ and src/ to be present.")
+endif()
+if(GLES_ON_WEBGPU_BUILD_DAWN AND NOT EXISTS "${DAWN_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR
+        "Dawn was not found at ${DAWN_DIR}. Run:\n"
+        "  git submodule update --init --recursive\n"
+        "or pass -DDAWN_DIR=/path/to/dawn / -DGLES_ON_WEBGPU_BUILD_DAWN=OFF.")
+endif()
+
+# ---------------------------------------------------------------------------
+# Toolchain-independent settings
+# ---------------------------------------------------------------------------
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+# Directory holding headers generated at build time (angle_commit.h, ...).
+set(ANGLE_GEN_DIR "${CMAKE_BINARY_DIR}/angle_gen" CACHE PATH
+    "Directory for ANGLE generated headers")
+
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+
+# TODO(portability): the build is Linux-only today - ANGLE_IS_LINUX is defined,
+# X11 is the only window surface that is wired up, and zlib is taken from
+# thirdparty/zlib. The wgpu backend already ships the code for the other
+# platforms (X11, Wayland, Win32 and Metal layer surfaces), so supporting them
+# means: a platform-conditional source list in cmake/angle.cmake, the matching
+# EGL native platform type in the display attribs, and a Dawn built for that
+# platform (DAWN_USE_X11 -> the platform's own windowing option).
+if(GLES_ON_WEBGPU_ENABLE_X11 AND UNIX AND NOT APPLE)
+    find_package(X11)
+    if(NOT X11_FOUND)
+        message(WARNING "X11 development files were not found; "
+                        "disabling X11 window surfaces.")
+        set(GLES_ON_WEBGPU_ENABLE_X11 OFF)
+    endif()
+endif()
+
+include(dawn)
+include(angle)
+
+if(GLES_ON_WEBGPU_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
+if(GLES_ON_WEBGPU_BUILD_GLFW_EXAMPLE)
+    add_subdirectory(examples)
+endif()
+
+message(STATUS "")
+message(STATUS "gles-on-webgpu configuration:")
+message(STATUS "  sources            : ${ANGLE_DIR}")
+message(STATUS "  DAWN_DIR           : ${DAWN_DIR}")
+message(STATUS "  build Dawn         : ${GLES_ON_WEBGPU_BUILD_DAWN}")
+message(STATUS "  build tests        : ${GLES_ON_WEBGPU_BUILD_TESTS}")
+message(STATUS "  build GLFW example : ${GLES_ON_WEBGPU_BUILD_GLFW_EXAMPLE}")
+message(STATUS "")

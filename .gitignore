@@ -1,6 +1,5 @@
 # Build directories
 build/
-thirdparty/
 out/
 cmake-build-*/
 *.o

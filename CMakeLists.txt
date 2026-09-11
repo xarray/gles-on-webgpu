@@ -57,6 +57,59 @@ set(GLES_ON_WEBGPU_VULKAN_ICD "" CACHE FILEPATH
 Leave empty to use the system default; set it (e.g. to the Mesa lavapipe ICD) \
 on machines whose default Vulkan driver cannot create a device.")
 
+set(GLES_ON_WEBGPU_PLATFORM "auto" CACHE STRING
+    "Where the GLES/EGL stack runs: 'native' (local compiler, Dawn as the WebGPU \
+implementation), 'wasm' (Emscripten, the browser's WebGPU through the \
+emdawnwebgpu port) or 'auto' to pick from the toolchain.")
+set_property(CACHE GLES_ON_WEBGPU_PLATFORM PROPERTY STRINGS auto native wasm)
+
+if(GLES_ON_WEBGPU_PLATFORM STREQUAL "auto")
+    if(EMSCRIPTEN)
+        set(GLES_ON_WEBGPU_PLATFORM "wasm")
+    else()
+        set(GLES_ON_WEBGPU_PLATFORM "native")
+    endif()
+elseif(NOT GLES_ON_WEBGPU_PLATFORM STREQUAL "native"
+       AND NOT GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+    message(FATAL_ERROR
+        "GLES_ON_WEBGPU_PLATFORM must be one of auto, native, wasm "
+        "(got '${GLES_ON_WEBGPU_PLATFORM}').")
+endif()
+
+if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+    # The toolchain has to be chosen at configure time, so a wasm build has to go
+    # through emcmake; there is nothing this option can do about it.
+    if(NOT EMSCRIPTEN)
+        message(FATAL_ERROR
+            "GLES_ON_WEBGPU_PLATFORM=wasm found no Emscripten toolchain in this "
+            "configure. Re-run it through emcmake:\n"
+            "  source <emsdk>/emsdk_env.sh\n"
+            "  emcmake cmake -S . -B out-wasm -DGLES_ON_WEBGPU_PLATFORM=wasm")
+    endif()
+
+    # The browser is the WebGPU implementation, so there is no Dawn to build.
+    if(GLES_ON_WEBGPU_BUILD_DAWN)
+        message(STATUS
+            "gles-on-webgpu: WebGPU comes from Emscripten's emdawnwebgpu port; "
+            "not building Dawn.")
+        set(GLES_ON_WEBGPU_BUILD_DAWN OFF CACHE BOOL "" FORCE)
+    endif()
+
+    # The wgpu backend gets its window surface from an HTML canvas, not from X11.
+    if(GLES_ON_WEBGPU_ENABLE_X11)
+        set(GLES_ON_WEBGPU_ENABLE_X11 OFF CACHE BOOL "" FORCE)
+    endif()
+
+    # The tests drive an offscreen pbuffer through a native display; they need a
+    # browser harness to run against, so they are not part of this build.
+    if(GLES_ON_WEBGPU_BUILD_TESTS)
+        message(STATUS
+            "gles-on-webgpu: the tests are native-only; disabling them for the "
+            "wasm build.")
+        set(GLES_ON_WEBGPU_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    endif()
+endif()
+
 if(NOT EXISTS "${ANGLE_DIR}/src/libANGLE/Display.cpp")
     message(FATAL_ERROR
         "The vendored ANGLE sources are missing (${ANGLE_DIR}/src/libANGLE). "
@@ -106,7 +159,11 @@ if(GLES_ON_WEBGPU_ENABLE_X11 AND UNIX AND NOT APPLE)
     endif()
 endif()
 
-include(dawn)
+if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+    include(wasm)
+else()
+    include(dawn)
+endif()
 include(angle)
 
 if(GLES_ON_WEBGPU_BUILD_TESTS)
@@ -121,8 +178,13 @@ endif()
 message(STATUS "")
 message(STATUS "gles-on-webgpu configuration:")
 message(STATUS "  sources            : ${ANGLE_DIR}")
-message(STATUS "  DAWN_DIR           : ${DAWN_DIR}")
-message(STATUS "  build Dawn         : ${GLES_ON_WEBGPU_BUILD_DAWN}")
+message(STATUS "  platform           : ${GLES_ON_WEBGPU_PLATFORM}")
+if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+    message(STATUS "  WebGPU             : Emscripten emdawnwebgpu port (browser)")
+else()
+    message(STATUS "  DAWN_DIR           : ${DAWN_DIR}")
+    message(STATUS "  build Dawn         : ${GLES_ON_WEBGPU_BUILD_DAWN}")
+endif()
 message(STATUS "  build tests        : ${GLES_ON_WEBGPU_BUILD_TESTS}")
-message(STATUS "  build GLFW example : ${GLES_ON_WEBGPU_BUILD_GLFW_EXAMPLE}")
+message(STATUS "  build example      : ${GLES_ON_WEBGPU_BUILD_GLFW_EXAMPLE}")
 message(STATUS "")

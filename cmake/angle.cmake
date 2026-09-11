@@ -52,8 +52,17 @@ add_custom_target(angle_generated_headers DEPENDS
 # ---------------------------------------------------------------------------
 # Common compile settings for every ANGLE target
 # ---------------------------------------------------------------------------
+# Directory holding patched copies of the vendored sources. See
+# angle_patched_source() below; it mirrors the ANGLE tree so that a patched
+# header is picked up by the very same #include that finds the original.
+set(GLES_ON_WEBGPU_PATCH_DIR "${CMAKE_BINARY_DIR}/patched_sources")
+file(MAKE_DIRECTORY "${GLES_ON_WEBGPU_PATCH_DIR}")
+
 set(ANGLE_INTERNAL_INCLUDE_DIRS
+    # The patched tree comes first, so a patched header shadows the original.
+    "${GLES_ON_WEBGPU_PATCH_DIR}/include"
     "${ANGLE_DIR}/include"
+    "${GLES_ON_WEBGPU_PATCH_DIR}/src"
     "${ANGLE_DIR}/src"
     "${ANGLE_GEN_DIR}"
     "${ANGLE_DIR}/src/common/base"
@@ -83,6 +92,13 @@ else()
     set(GLES_ON_WEBGPU_X11_LIBS "")
 endif()
 
+if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+    # emcc defines __EMSCRIPTEN__ but not __linux__, and ANGLE's
+    # src/common/platform.h looks for the older, non-underscored EMSCRIPTEN
+    # spelling to classify the platform (as POSIX, which is what Emscripten is).
+    list(APPEND ANGLE_INTERNAL_DEFINES EMSCRIPTEN)
+endif()
+
 # ---------------------------------------------------------------------------
 # Patches against the vendored ANGLE sources
 #
@@ -96,13 +112,17 @@ endif()
 #   * Backend patches - fix the wgpu backend in the WebGPU-only configuration,
 #     which ANGLE's own build never exercises. They are needed with every
 #     compiler and on every platform.
-#   * Toolchain patches - workarounds for a specific compiler / standard library.
+#   * Toolchain patches - workarounds for a specific compiler / standard library
+#     or platform (GCC/libstdc++, Emscripten).
 # ---------------------------------------------------------------------------
-set(GLES_ON_WEBGPU_PATCH_DIR "${CMAKE_BINARY_DIR}/patched_sources")
-file(MAKE_DIRECTORY "${GLES_ON_WEBGPU_PATCH_DIR}")
-
 function(angle_patched_source rel_path search replace out_var)
-    set(_src "${ANGLE_DIR}/${rel_path}")
+    # An optional fourth argument is the file to patch, which lets a second patch
+    # chain onto the result of a first one instead of the pristine source.
+    if(ARGC GREATER 4)
+        set(_src "${ARGV4}")
+    else()
+        set(_src "${ANGLE_DIR}/${rel_path}")
+    endif()
     file(READ "${_src}" _contents)
     string(FIND "${_contents}" "${search}" _pos)
     if(_pos EQUAL -1)
@@ -111,8 +131,9 @@ function(angle_patched_source rel_path search replace out_var)
             "The ANGLE source may have changed; please update cmake/angle.cmake.")
     endif()
     string(REPLACE "${search}" "${replace}" _patched "${_contents}")
-    string(REPLACE "/" "_" _name "${rel_path}")
-    set(_out "${GLES_ON_WEBGPU_PATCH_DIR}/${_name}")
+    # Keep the tree layout: a patched header has to sit where the same #include
+    # that finds the original will find it (see ANGLE_INTERNAL_INCLUDE_DIRS).
+    set(_out "${GLES_ON_WEBGPU_PATCH_DIR}/${rel_path}")
     file(WRITE "${_out}" "${_patched}")
     set(${out_var} "${_out}" PARENT_SCOPE)
 endfunction()
@@ -138,6 +159,112 @@ function(angle_portable_source rel_path out_var)
             "    config.maxPBufferWidth       = 0;\n    config.maxPBufferHeight      = 0;\n    config.maxPBufferPixels      = 0;"
             "    config.maxPBufferWidth       = 16384;\n    config.maxPBufferHeight      = 16384;\n    config.maxPBufferPixels      = 16384 * 16384;"
             _patched)
+
+        if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+            # Emscripten is classified as ANGLE_PLATFORM_LINUX (see
+            # src/common/platform.h), so without this the backend concludes there
+            # is no window surface and replaces CreateWgpuWindowSurface with an
+            # UNIMPLEMENTED() stub, which wasm/WindowSurfaceWgpuEmscripten.cpp
+            # would then clash with. The canvas is a real window surface.
+            angle_patched_source("${rel_path}"
+                "#if defined(ANGLE_PLATFORM_LINUX) && !defined(ANGLE_USE_X11) && !defined(ANGLE_USE_WAYLAND)"
+                "#if defined(ANGLE_PLATFORM_LINUX) && !defined(ANGLE_USE_X11) && !defined(ANGLE_USE_WAYLAND) && !defined(EMSCRIPTEN)"
+                _patched "${_patched}")
+        endif()
+
+        set(${out_var} "${_patched}" PARENT_SCOPE)
+        return()
+    endif()
+    if(rel_path STREQUAL "src/libANGLE/renderer/wgpu/SurfaceWgpu.h" AND
+       GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+        # The canvas texture has to be re-acquired once per frame, from inside the
+        # frame's JavaScript task; see the swapImpl/FramebufferWgpu patches.
+        angle_patched_source("${rel_path}"
+            "  protected:\n    EGLNativeWindowType getNativeWindow() const { return mNativeWindow; }\n\n  private:\n    angle::Result initializeImpl(const egl::Display *display);"
+            "  public:\n    // Emscripten only: the browser hands out a fresh canvas texture for every\n    // animation frame and invalidates it once the frame's JavaScript task ends,\n    // so a surface-backed attachment has to be re-acquired inside each frame.\n    // FramebufferWgpu calls this before it starts a frame's first render pass;\n    // on the other platforms the texture outlives the frame and it is a no-op.\n    angle::Result acquireTextureForFrame();\n\n  protected:\n    EGLNativeWindowType getNativeWindow() const { return mNativeWindow; }\n\n  private:\n    angle::Result initializeImpl(const egl::Display *display);"
+            _patched)
+
+        angle_patched_source("${rel_path}"
+            "    EGLNativeWindowType mNativeWindow;\n    webgpu::SurfaceHandle mSurface;"
+            "    EGLNativeWindowType mNativeWindow;\n    webgpu::SurfaceHandle mSurface;\n\n    // The display the surface was initialized with, so acquireTextureForFrame()\n    // needs no arguments. Only used by the Emscripten build.\n    const egl::Display *mDisplay = nullptr;\n    bool mFrameTextureAcquired   = false;"
+            _patched "${_patched}")
+
+        set(${out_var} "${_patched}" PARENT_SCOPE)
+        return()
+    endif()
+    if(rel_path STREQUAL "src/libANGLE/renderer/wgpu/SurfaceWgpu.cpp" AND
+       GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+        # The browser presents the canvas when this frame's JavaScript task
+        # returns, and its texture is only valid for that task: acquire it inside
+        # the frame (see acquireTextureForFrame) instead of at the end of the swap
+        # the way the native backends do. wgpuSurfacePresent is not implemented
+        # there at all, so it has to go too.
+        #
+        # The texture taken here, while the surface is being created, belongs to
+        # the task that initialized EGL and is gone by the time the first frame
+        # runs, so mFrameTextureAcquired is deliberately left false and the first
+        # frame acquires its own.
+        angle_patched_source("${rel_path}"
+            "    ANGLE_TRY(configureSurface(display, size));\n    ANGLE_TRY(updateCurrentTexture(display));\n\n    return angle::Result::Continue;\n}"
+            "    mDisplay = display;\n\n    ANGLE_TRY(configureSurface(display, size));\n    ANGLE_TRY(updateCurrentTexture(display));\n\n    return angle::Result::Continue;\n}\n\nangle::Result WindowSurfaceWgpu::acquireTextureForFrame()\n{\n    if (mFrameTextureAcquired || mDisplay == nullptr)\n    {\n        return angle::Result::Continue;\n    }\n    mFrameTextureAcquired = true;\n    return updateCurrentTexture(mDisplay);\n}"
+            _patched)
+
+        angle_patched_source("${rel_path}"
+            "    ContextWgpu *contextWgpu    = webgpu::GetImpl(context);\n    const DawnProcTable *wgpu   = webgpu::GetProcs(contextWgpu);\n\n    ANGLE_TRY(contextWgpu->flush(webgpu::RenderPassClosureReason::EGLSwapBuffers));\n\n    wgpu->surfacePresent(mSurface.get());"
+            "    ContextWgpu *contextWgpu    = webgpu::GetImpl(context);\n\n    ANGLE_TRY(contextWgpu->flush(webgpu::RenderPassClosureReason::EGLSwapBuffers));"
+            _patched "${_patched}")
+
+        angle_patched_source("${rel_path}"
+            "    gl::Extents size;\n    ANGLE_TRY(getCurrentWindowSize(display, &size));\n    if (size != mCurrentSurfaceSize)\n    {\n        ANGLE_TRY(configureSurface(display, size));\n    }\n\n    ANGLE_TRY(updateCurrentTexture(display));"
+            "    gl::Extents size;\n    ANGLE_TRY(getCurrentWindowSize(display, &size));\n    if (size != mCurrentSurfaceSize)\n    {\n        ANGLE_TRY(configureSurface(display, size));\n    }\n\n    // This frame's canvas texture is invalid from here on; the next frame\n    // acquires a fresh one before its first render pass.\n    mFrameTextureAcquired = false;"
+            _patched "${_patched}")
+
+        # The backend asks for RenderAttachment | CopySrc | CopyDst |
+        # TextureBinding and asserts the surface advertises all of them. The
+        # browser-side implementation of wgpuSurfaceGetCapabilities reports the
+        # formats, present modes and alpha modes but not the usages, so that
+        # intersection would come out as 0 and wgpuSurfaceConfigure would then
+        # create the swap-chain texture with no usage at all. Surface textures are
+        # always usable as render attachments, so start from that and only widen
+        # when the surface does advertise more.
+        angle_patched_source("${rel_path}"
+            "    mSurfaceTextureUsage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc |\n                           WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;\n    ASSERT((surfaceCapabilities.usages & mSurfaceTextureUsage) == mSurfaceTextureUsage);"
+            "    mSurfaceTextureUsage = WGPUTextureUsage_RenderAttachment;\n    if (surfaceCapabilities.usages != 0)\n    {\n        mSurfaceTextureUsage = static_cast<WGPUTextureUsage>(\n            surfaceCapabilities.usages &\n            (WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc |\n             WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding));\n    }"
+            _patched "${_patched}")
+
+        set(${out_var} "${_patched}" PARENT_SCOPE)
+        return()
+    endif()
+    if(rel_path STREQUAL "src/libANGLE/renderer/wgpu/FramebufferWgpu.cpp" AND
+       GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+        # See the SurfaceWgpu.cpp patch: whatever reads the attachment's texture
+        # view first in a frame has to re-acquire it for the frame the browser is
+        # composing, and both a clear and a draw can be that command.
+        angle_patched_source("${rel_path}"
+            "#include \"libANGLE/renderer/wgpu/RenderTargetWgpu.h\"\n#include \"libANGLE/renderer/wgpu/wgpu_utils.h\""
+            "#include \"libANGLE/Surface.h\"\n#include \"libANGLE/renderer/wgpu/RenderTargetWgpu.h\"\n#include \"libANGLE/renderer/wgpu/SurfaceWgpu.h\"\n#include \"libANGLE/renderer/wgpu/wgpu_utils.h\""
+            _patched)
+
+        angle_patched_source("${rel_path}"
+            "namespace rx\n{\n\nFramebufferWgpu::FramebufferWgpu(const gl::FramebufferState &state) : FramebufferImpl(state)"
+            "namespace rx\n{\n\nnamespace\n{\n// A framebuffer attachment that comes from an EGL surface holds no texture of\n// its own: on Emscripten the canvas owns it and hands out a new one for every\n// animation frame, invalidating it as soon as the frame's JavaScript task ends.\n// Such an attachment therefore has to be refreshed once per frame, before\n// anything reads its texture view. Attachments backed by an FBO return no\n// surface, and on the other platforms the texture outlives the frame, so this is\n// a no-op there.\nangle::Result AcquireSurfaceTextureForFrame(const gl::FramebufferState &state)\n{\n    const gl::FramebufferAttachment *attachment = state.getColorAttachment(0);\n    if (attachment == nullptr)\n    {\n        return angle::Result::Continue;\n    }\n    const egl::Surface *eglSurface = attachment->getSurface();\n    if (eglSurface == nullptr)\n    {\n        return angle::Result::Continue;\n    }\n    if (WindowSurfaceWgpu *windowSurface =\n            dynamic_cast<WindowSurfaceWgpu *>(eglSurface->getImplementation()))\n    {\n        return windowSurface->acquireTextureForFrame();\n    }\n    return angle::Result::Continue;\n}\n}  // anonymous namespace\n\nFramebufferWgpu::FramebufferWgpu(const gl::FramebufferState &state) : FramebufferImpl(state)"
+            _patched "${_patched}")
+
+        angle_patched_source("${rel_path}"
+            "    ASSERT(clearDepth || clearStencil || clearColor);\n\n    ContextWgpu *contextWgpu = GetImplAs<ContextWgpu>(context);"
+            "    ASSERT(clearDepth || clearStencil || clearColor);\n\n    // A clear may be the first command of the frame, so refresh before the\n    // render pass below reads the attachment's texture view.\n    ANGLE_TRY(AcquireSurfaceTextureForFrame(mState));\n\n    ContextWgpu *contextWgpu = GetImplAs<ContextWgpu>(context);"
+            _patched "${_patched}")
+
+        angle_patched_source("${rel_path}"
+            "angle::Result FramebufferWgpu::flushDeferredClears(ContextWgpu *contextWgpu)\n{\n    if (mDeferredClears.empty())"
+            "angle::Result FramebufferWgpu::flushDeferredClears(ContextWgpu *contextWgpu)\n{\n    ANGLE_TRY(AcquireSurfaceTextureForFrame(mState));\n    if (mDeferredClears.empty())"
+            _patched "${_patched}")
+
+        angle_patched_source("${rel_path}"
+            "angle::Result FramebufferWgpu::startNewRenderPass(ContextWgpu *contextWgpu)\n{\n    ANGLE_TRY(contextWgpu->endRenderPass(webgpu::RenderPassClosureReason::NewRenderPass));"
+            "angle::Result FramebufferWgpu::startNewRenderPass(ContextWgpu *contextWgpu)\n{\n    // A draw is the other command that can open a frame, so refresh before the\n    // descriptor below reads the attachment's texture view.\n    ANGLE_TRY(AcquireSurfaceTextureForFrame(mState));\n\n    ANGLE_TRY(contextWgpu->endRenderPass(webgpu::RenderPassClosureReason::NewRenderPass));"
+            _patched "${_patched}")
+
         set(${out_var} "${_patched}" PARENT_SCOPE)
         return()
     endif()
@@ -149,11 +276,38 @@ function(angle_portable_source rel_path out_var)
             "    glCaps->maxCombinedShaderOutputResources = 0;"
             "    glCaps->maxCombinedShaderOutputResources = glCaps->maxDrawBuffers;"
             _patched)
+
+        if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+            # A packed depth/stencil attachment with no recorded clear keeps the
+            # NaN that PackedRenderPassDepthStencilAttachment defaults to. Dawn
+            # accepts that while the load op is Load, but the browser validates
+            # that depthClearValue is finite whatever the load op is, and rejects
+            # the whole render pass otherwise.
+            angle_patched_source("${rel_path}"
+                "        depthStencilAttachment.depthClearValue   = packedDepthStencilAttachment.depthClearValue;"
+                "        depthStencilAttachment.depthClearValue =\n            std::isfinite(packedDepthStencilAttachment.depthClearValue)\n                ? packedDepthStencilAttachment.depthClearValue\n                : 1.0f;"
+                _patched "${_patched}")
+        endif()
+
         set(${out_var} "${_patched}" PARENT_SCOPE)
         return()
     endif()
 
     # --- Toolchain patches --------------------------------------------------
+    if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+        # Emscripten has no <linux/futex.h>, and src/common/platform.h classifies
+        # it as ANGLE_PLATFORM_LINUX, which would select the futex-based mutex.
+        # Fall back to the std::mutex implementation instead.
+        if(rel_path STREQUAL "src/common/SimpleMutex.h")
+            angle_patched_source("${rel_path}"
+                "#    if defined(ANGLE_PLATFORM_LINUX) || defined(ANGLE_PLATFORM_ANDROID)"
+                "#    if (defined(ANGLE_PLATFORM_LINUX) || defined(ANGLE_PLATFORM_ANDROID)) && \\\n        !defined(__EMSCRIPTEN__)"
+                _patched)
+            set(${out_var} "${_patched}" PARENT_SCOPE)
+            return()
+        endif()
+    endif()
+
     # TODO(portability): the two below are verified with GCC/libstdc++ only.
     # Clang against libstdc++ hits the same two errors and needs them as well,
     # while Clang against libc++ and MSVC do not. Widen this condition (or
@@ -195,14 +349,23 @@ function(angle_make_portable list_var)
     set(${list_var} "${_result}" PARENT_SCOPE)
 endfunction()
 
+# Headers are never part of a source list, so a patched header has to be asked
+# for explicitly. It is generated into the patched tree, which
+# ANGLE_INTERNAL_INCLUDE_DIRS puts in front of the vendored sources.
+if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+    angle_portable_source("src/common/SimpleMutex.h" _unused)
+    angle_portable_source("src/libANGLE/renderer/wgpu/SurfaceWgpu.h" _unused)
+endif()
+
 function(angle_apply_defaults target)
     target_include_directories(${target} PUBLIC ${ANGLE_INTERNAL_INCLUDE_DIRS})
     target_compile_definitions(${target} PUBLIC ${ANGLE_INTERNAL_DEFINES})
     target_compile_features(${target} PUBLIC cxx_std_20)
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        # ANGLE relies on transitive standard library includes that libstdc++
-        # does not provide. See cmake/angle_gcc_compat.h. Only C++ sources get
-        # this; the compat header is not valid C.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+        # ANGLE relies on standard library headers being pulled in transitively,
+        # which neither libstdc++ (GCC) nor Emscripten's libc++ does. See
+        # cmake/angle_gcc_compat.h. Only C++ sources get this; the compat header
+        # is not valid C.
         target_compile_options(${target} PRIVATE
             "$<$<COMPILE_LANGUAGE:CXX>:-include>"
             "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_LIST_DIR}/angle_gcc_compat.h>")
@@ -264,6 +427,12 @@ set(ANGLE_COMMON_SOURCES
     src/common/linux/window_system.cpp
     # third party
     src/common/third_party/xxhash/xxhash.c)
+if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+    # Without -pthread Emscripten does not provide pthread_setname_np, which
+    # ANGLE's Linux thread-naming code calls. See wasm/emscripten_stubs.cpp.
+    list(APPEND ANGLE_COMMON_SOURCES
+        "${ANGLE_DIR}/wasm/emscripten_stubs.cpp")
+endif()
 angle_abs_sources(ANGLE_COMMON_SOURCES)
 angle_make_portable(ANGLE_COMMON_SOURCES)
 
@@ -271,7 +440,15 @@ add_library(angle_common STATIC ${ANGLE_COMMON_SOURCES})
 angle_apply_defaults(angle_common)
 target_include_directories(angle_common PUBLIC
     "${ANGLE_DIR}/src/common/third_party/xxhash")
-target_link_libraries(angle_common PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(angle_common PUBLIC ${CMAKE_DL_LIBS})
+if(NOT GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+    target_link_libraries(angle_common PUBLIC Threads::Threads)
+else()
+    # Emscripten's -pthread pulls in SharedArrayBuffer-backed threading, which
+    # makes the module refuse to start unless the page is cross-origin isolated
+    # (COOP/COEP). The wgpu backend's path through this code does not spawn
+    # threads, so leave pthreads out of the wasm link.
+endif()
 
 add_library(angle_common_shader_state STATIC
     "${ANGLE_DIR}/src/common/CompiledShaderState.cpp")
@@ -541,7 +718,13 @@ set(ANGLE_WGPU_BACKEND_SOURCES
     src/libANGLE/renderer/wgpu/wgpu_utils.cpp
     src/libANGLE/renderer/wgpu/wgpu_wgsl_util.cpp)
 angle_abs_sources(ANGLE_WGPU_BACKEND_SOURCES)
-if(GLES_ON_WEBGPU_ENABLE_X11)
+if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+    # The browser build takes its window surface from an HTML canvas, and the
+    # DawnProcTable from wasm/wgpu_proc_table_emscripten.cpp (there is no Dawn).
+    list(APPEND ANGLE_WGPU_BACKEND_SOURCES
+        "${ANGLE_DIR}/wasm/WindowSurfaceWgpuEmscripten.cpp"
+        "${ANGLE_DIR}/wasm/wgpu_proc_table_emscripten.cpp")
+elseif(GLES_ON_WEBGPU_ENABLE_X11)
     list(APPEND ANGLE_WGPU_BACKEND_SOURCES
         "${ANGLE_DIR}/src/libANGLE/renderer/wgpu/linux/x11/WindowSurfaceWgpuX11.cpp")
 endif()
@@ -736,9 +919,22 @@ set(GLES_ON_WEBGPU_STATIC_LIBS
     angle_zlib)
 
 add_library(gles-on-webgpu INTERFACE)
+if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+    # wasm-ld does not implement $<LINK_GROUP:RESCAN,...>; listing the archives
+    # twice resolves the same circular dependencies between them.
+    set(GLES_ON_WEBGPU_AGGREGATE_LIBS
+        ${GLES_ON_WEBGPU_STATIC_LIBS}
+        ${GLES_ON_WEBGPU_STATIC_LIBS})
+    set(GLES_ON_WEBGPU_AGGREGATE_THREADS "")
+else()
+    set(GLES_ON_WEBGPU_AGGREGATE_LIBS
+        "$<LINK_GROUP:RESCAN,${GLES_ON_WEBGPU_STATIC_LIBS}>")
+    set(GLES_ON_WEBGPU_AGGREGATE_THREADS Threads::Threads)
+endif()
+
 target_link_libraries(gles-on-webgpu INTERFACE
-    "$<LINK_GROUP:RESCAN,${GLES_ON_WEBGPU_STATIC_LIBS}>"
+    ${GLES_ON_WEBGPU_AGGREGATE_LIBS}
     gles-on-webgpu::dawn
     ${GLES_ON_WEBGPU_X11_LIBS}
-    Threads::Threads
+    ${GLES_ON_WEBGPU_AGGREGATE_THREADS}
     ${CMAKE_DL_LIBS})

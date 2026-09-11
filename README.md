@@ -37,8 +37,9 @@ src/
   image_util/ gpu_info_util/
 thirdparty/         Third-party dependencies (git submodules)
 cmake/              CMake modules (Dawn + ANGLE build descriptions)
+wasm/               Emscripten-only glue: Dawn shim, canvas window surface, HTML shell
 tests/              Unit / smoke tests
-examples/           Windowed GLFW example
+examples/           Windowed GLFW example (native) / textured quad page (wasm)
 ```
 
 ## Third-party dependencies
@@ -56,6 +57,10 @@ Fetch them with:
 ```sh
 git submodule update --init --recursive
 ```
+
+(Only the native build needs these. The wasm build takes its WebGPU
+implementation from the browser through Emscripten's `emdawnwebgpu` port, so it
+does not build Dawn at all - see [WebAssembly (Emscripten)](#webassembly-emscripten).)
 
 GLFW is **not** vendored: the example uses the system GLFW (`libglfw3-dev`) via
 pkg-config. If you prefer to vendor it, put a GLFW checkout in `thirdparty/glfw`
@@ -78,6 +83,7 @@ Options:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
+| `GLES_ON_WEBGPU_PLATFORM` | `auto` | `native` (local compiler, Dawn), `wasm` (Emscripten, the browser's WebGPU) or `auto` to pick from the toolchain |
 | `GLES_ON_WEBGPU_BUILD_DAWN` | `ON` | Build Dawn from `thirdparty/dawn` |
 | `GLES_ON_WEBGPU_BUILD_TESTS` | `ON` | Build the tests |
 | `GLES_ON_WEBGPU_BUILD_GLFW_EXAMPLE` | `ON` | Build the GLFW window example |
@@ -95,7 +101,52 @@ software rasteriser works headless:
 cmake -S . -B out -DGLES_ON_WEBGPU_VULKAN_ICD=/usr/share/vulkan/icd.d/lvp_icd.json
 ```
 
+## WebAssembly (Emscripten)
+
+The same sources also build for the browser, where the WebGPU implementation is
+the browser's instead of Dawn: Emscripten's
+[`emdawnwebgpu`](https://dawn.googlesource.com/dawn/+/refs/heads/main/src/emdawnwebgpu/README.md)
+port provides `webgpu.h` and the JavaScript half of the bindings.
+
+```sh
+source /path/to/emsdk/emsdk_env.sh
+emcmake cmake -S . -B out-wasm -DGLES_ON_WEBGPU_PLATFORM=wasm
+cmake --build out-wasm -j"$(nproc)"
+
+python3 -m http.server 8099 --directory out-wasm/examples
+# then open http://localhost:8099/gles-on-webgpu-textured-quad.html
+```
+
+`GLES_ON_WEBGPU_PLATFORM` defaults to `auto`, which resolves to `wasm` when the
+Emscripten toolchain drives the configure and to `native` otherwise; asking for
+`wasm` without that toolchain fails at configure time rather than building
+something surprising. In the wasm configuration Dawn is not built (the port is
+downloaded and cached by Emscripten on first use), the tests are skipped (they
+drive a native offscreen display) and the example builds to
+`out-wasm/examples/gles-on-webgpu-textured-quad.html`.
+
+Worth knowing:
+
+* The backend is synchronous: it blocks on WebGPU futures through
+  `wgpuInstanceWaitAny`. Those only advance from the browser's event loop, so the
+  wasm build links with `-sASYNCIFY` - which is also what makes the
+  `WGPUInstanceFeatureName_TimedWaitAny` the backend requests available at all.
+* The canvas is an ordinary EGL window surface. The example passes the CSS
+  selector `"#canvas"` as the native window, and
+  [wasm/WindowSurfaceWgpuEmscripten.cpp](wasm/WindowSurfaceWgpuEmscripten.cpp)
+  turns it into a `WGPUEmscriptenSurfaceSourceCanvasHTMLSelector`.
+* There is no Dawn to hand the backend a `DawnProcTable`, so
+  [wasm/dawn_shim](wasm/dawn_shim) declares one built from the browser's
+  `webgpu.h` entry points.
+* Pthreads are deliberately left out: `-pthread` would make the module require a
+  cross-origin isolated page. The few pthread entry points ANGLE calls anyway are
+  stubbed in [wasm/emscripten_stubs.cpp](wasm/emscripten_stubs.cpp).
+* The browser needs a usable WebGPU adapter. If `navigator.gpu.requestAdapter()`
+  returns nothing the page says so instead of leaving a blank canvas.
+
 ## Tests
+
+The tests are native-only.
 
 * `wgsl_translation` — compiles a GLES3 vertex/fragment shader pair through the
   translator with `SH_WGSL_OUTPUT` and checks that valid WGSL is produced. Needs
@@ -132,14 +183,19 @@ handed to EGL together with
 `EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE = EGL_PLATFORM_X11_EXT`, so the
 backend creates a `WGPUSurfaceSourceXlibWindow` surface.
 
+The same source builds for the browser, where the canvas takes the window's place;
+see [WebAssembly (Emscripten)](#webassembly-emscripten).
+
 ## Portability: ANGLE patches and toolchains
 
 The vendored sources are kept **byte-identical to the ANGLE checkout**. Where a
 fix is needed, a patched copy is generated into `<build>/patched_sources/` and
 compiled instead of the original (see `angle_portable_source()` in
-[cmake/angle.cmake](cmake/angle.cmake)). Every patch matches on exact text, and
-configure fails with a clear message if that text is gone, so refreshing the
-vendored sources cannot silently drop a fix.
+[cmake/angle.cmake](cmake/angle.cmake)). The patched tree mirrors the ANGLE tree
+and is put in front of the sources on the include path, so a patched **header**
+shadows the original just like a patched `.cpp` does. Every patch matches on exact
+text, and configure fails with a clear message if that text is gone, so refreshing
+the vendored sources cannot silently drop a fix.
 
 ### Backend patches — applied with every compiler
 
@@ -152,28 +208,36 @@ build never exercises. They are not toolchain workarounds:
 | `src/libANGLE/renderer/wgpu/DisplayWgpu.cpp` | advertises `maxPBufferWidth/Height = 0`, which rejects every `eglCreatePbufferSurface()` |
 | `src/libANGLE/renderer/wgpu/wgpu_utils.cpp` | advertises `MAX_COMBINED_SHADER_OUTPUT_RESOURCES = 0`, which makes any fragment shader with an output fail to link |
 
-### Toolchain patches — GCC / libstdc++ today
+### Toolchain patches — GCC / libstdc++ and Emscripten
 
-ANGLE is developed against Clang/libc++, and both of these are GCC/libstdc++
-workarounds. They are currently gated on `CMAKE_CXX_COMPILER_ID STREQUAL "GNU"`;
-Clang against libstdc++ needs them too, while Clang against libc++ and MSVC do
-not — see the `TODO(portability)` in `angle_portable_source()`. The condition
-should be widened once those toolchains are actually built.
+ANGLE is developed against Clang/libc++, and these are workarounds for the
+toolchains this project is actually built with. The textual GCC fixes are gated on
+`CMAKE_CXX_COMPILER_ID STREQUAL "GNU"` (Clang against libstdc++ needs them too,
+while Clang against libc++ and MSVC do not — see the `TODO(portability)` in
+`angle_portable_source()`); the Emscripten ones on
+`GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm"`.
 
 * [cmake/angle_gcc_compat.h](cmake/angle_gcc_compat.h) is force-included
-  (`-include`) for C++ sources. It pulls in standard headers that ANGLE relies
-  on libc++ providing transitively (`PullExpressionsIntoFunctions.cpp` uses
-  `std::variant`, `RewritePipelineVariables.cpp` uses `std::cout`, ...).
-* Two files need a textual fix:
+  (`-include`) for C++ sources under GCC **and** under Emscripten. It pulls in
+  standard headers that ANGLE relies on being provided transitively
+  (`PullExpressionsIntoFunctions.cpp` uses `std::variant`,
+  `RewritePipelineVariables.cpp` uses `std::cout`, ...); neither libstdc++ nor
+  Emscripten's libc++ does that for it.
+* Files that need a textual fix:
 
   | File | Problem |
   | --- | --- |
   | `src/compiler/translator/IntermNode.cpp` | GCC cannot deduce `base::StrictNumeric`'s conversion operator in `new T[checkedSize]` |
   | `src/libANGLE/renderer/wgpu/FramebufferWgpu.cpp` | unconditionally includes `<__config>`, a libc++ internal header |
+  | `src/common/SimpleMutex.h` | Emscripten has no `<linux/futex.h>` yet counts as Linux, so the futex mutex has to fall back to `std::mutex` |
+  | `src/libANGLE/renderer/wgpu/DisplayWgpu.cpp` | Emscripten counts as Linux too, which would classify the canvas as "no window surface" |
+  | `src/libANGLE/renderer/wgpu/SurfaceWgpu.cpp` | surface usages have to be narrowed to what a canvas actually supports |
 
 ### Platforms
 
-Linux only at the moment (`ANGLE_IS_LINUX`, X11 surfaces, `thirdparty/zlib`). The
+Linux (native) and the browser (wasm) at the moment. The native build uses
+`ANGLE_IS_LINUX`, X11 surfaces and `thirdparty/zlib`; the wasm build goes through
+Emscripten, canvas surfaces and the browser's WebGPU, and leaves pthreads out. The
 backend already contains the Wayland, Win32 and Metal-layer window surfaces, but
 they are not wired into the build; see the `TODO(portability)` in the top-level
 [CMakeLists.txt](CMakeLists.txt).
@@ -193,7 +257,7 @@ The build mirrors ANGLE's GN configuration for the WebGPU-only case:
 ## Roadmap
 
 * Wayland window surfaces (`WindowSurfaceWgpuWayland.cpp` is present but not built).
-* Emscripten / WASM output so GLES applications can run in the browser on WebGPU.
+* Running the tests under node/browser so the wasm build is covered by CI too.
 
 ## License
 

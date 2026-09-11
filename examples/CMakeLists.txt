@@ -3,14 +3,39 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 #
-# GLFW window example.
+# The textured quad example. One source, two build flavours:
 #
-# GLFW is used only to create a window and to obtain its native X11 handle; the
-# rendering itself goes through EGL + OpenGL ES, which this project implements
-# on top of WebGPU.
+#   native - GLFW creates a window and hands over its native X11 handle; the
+#            rendering itself goes through EGL + OpenGL ES, which this project
+#            implements on top of WebGPU.
+#   wasm   - the page provides the canvas (see wasm/shell.html) and the browser's
+#            WebGPU is the implementation; the output is an .html to serve.
 #
-# The system GLFW is used when available (pkg-config module `glfw3`). If you
-# prefer to vendor GLFW, drop it in thirdparty/glfw and point GLFW_ROOT at it.
+# GLFW is only needed by the native flavour, and only to create a window and to
+# obtain its native X11 handle. The system GLFW is used when available
+# (pkg-config module `glfw3`); to vendor it instead, drop a checkout in
+# thirdparty/glfw and point GLFW_ROOT at it.
+
+set(_example_sources glfw_textured_quad.cpp)
+
+if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
+    set(_shell_file "${CMAKE_CURRENT_LIST_DIR}/../wasm/shell.html")
+    if(NOT EXISTS "${_shell_file}")
+        message(FATAL_ERROR "The wasm HTML shell is missing: ${_shell_file}")
+    endif()
+
+    # Emscripten produces <name>.html + <name>.js + <name>.wasm from one link.
+    add_executable(gles-on-webgpu-textured-quad ${_example_sources})
+    set_target_properties(gles-on-webgpu-textured-quad PROPERTIES SUFFIX ".html")
+    target_link_libraries(gles-on-webgpu-textured-quad PRIVATE gles-on-webgpu)
+    # The shell provides the canvas the EGL window surface attaches to. It is a
+    # link input, so editing it has to re-link.
+    target_link_options(gles-on-webgpu-textured-quad PRIVATE
+        "--shell-file=${_shell_file}")
+    set_property(TARGET gles-on-webgpu-textured-quad APPEND PROPERTY
+        LINK_DEPENDS "${_shell_file}")
+    return()
+endif()
 
 find_package(PkgConfig QUIET)
 
@@ -45,7 +70,7 @@ if(NOT GLES_ON_WEBGPU_ENABLE_X11)
     return()
 endif()
 
-add_executable(gles-on-webgpu-glfw glfw_textured_quad.cpp)
+add_executable(gles-on-webgpu-glfw ${_example_sources})
 target_link_libraries(gles-on-webgpu-glfw PRIVATE
     gles-on-webgpu
     ${_glfw_target}

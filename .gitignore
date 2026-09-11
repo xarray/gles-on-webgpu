@@ -1,6 +1,7 @@
 # Build directories
 build/
 out/
+out-wasm/
 cmake-build-*/
 *.o
 *.a

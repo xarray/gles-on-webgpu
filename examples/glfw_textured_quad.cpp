@@ -3,24 +3,33 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 //
-// A windowed GLES example whose backend is WebGPU.
+// A windowed GLES example whose backend is WebGPU. The same source builds two
+// ways:
 //
-// GLFW only creates the window and hands over its native X11 handle. Everything
-// else is plain OpenGL ES (vertex attributes, a texture, GLSL shaders, a draw
-// call), which gles-on-webgpu implements on top of Dawn/WebGPU.
+//   * native - GLFW creates an X11 window and hands over its native handle.
+//   * wasm   - the page provides an HTML canvas and the browser's event loop
+//              drives the render loop (see -DGLES_ON_WEBGPU_PLATFORM=wasm).
 //
-//   +----------+     +-----------------+     +---------+     +--------+
-//   |  GLFW    |     |  GLES calls:    |     |  wgpu   |     |  Dawn  |
-//   |  window  | --> |  glDrawArrays   | --> | backend | --> | WebGPU |
-//   +----------+     +-----------------+     +---------+     +--------+
+// Everything else is plain OpenGL ES (vertex attributes, a texture, GLSL
+// shaders, a draw call), which gles-on-webgpu implements on top of WebGPU.
+//
+//   +-------------+     +-----------------+     +---------+     +--------+
+//   | native win  |     |  GLES calls:    |     |  wgpu   |     | WebGPU |
+//   | or canvas   | --> |  glDrawArrays   | --> | backend | --> |        |
+//   +-------------+     +-----------------+     +---------+     +--------+
 //        |                                          ^
-//        +------------- X11 window handle ----------+
+//        +------------- window handle --------------+
 //                (EGL_PLATFORM_ANGLE_TYPE_WEBGPU_ANGLE)
 
-#define GLFW_INCLUDE_NONE
-#define GLFW_EXPOSE_NATIVE_X11
-#include <GLFW/glfw3.h>
-#include <GLFW/glfw3native.h>
+#if defined(__EMSCRIPTEN__)
+#    include <emscripten.h>
+#    include <emscripten/html5.h>
+#else
+#    define GLFW_INCLUDE_NONE
+#    define GLFW_EXPOSE_NATIVE_X11
+#    include <GLFW/glfw3.h>
+#    include <GLFW/glfw3native.h>
+#endif
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -37,6 +46,21 @@ namespace
 
 constexpr int kWidth  = 800;
 constexpr int kHeight = 600;
+
+#if defined(__EMSCRIPTEN__)
+// The canvas the page provides. It is handed to eglCreateWindowSurface() as the
+// "native window"; the browser backend interprets it as a CSS selector.
+const char kCanvasSelector[] = "#canvas";
+#endif
+
+double NowSeconds()
+{
+#if defined(__EMSCRIPTEN__)
+    return emscripten_get_now() / 1000.0;
+#else
+    return glfwGetTime();
+#endif
+}
 
 const char kVertexShader[] = R"(#version 300 es
 layout(location = 0) in vec2 aPosition;
@@ -192,11 +216,96 @@ GLuint CreateQuadVertexArray()
     return vao;
 }
 
+// Everything one frame needs. Global because the wasm build hands the frame work
+// to the browser's event loop, which outlives main().
+struct FrameState
+{
+    EGLDisplay display   = EGL_NO_DISPLAY;
+    EGLSurface surface   = EGL_NO_SURFACE;
+    GLuint program       = 0;
+    GLuint texture       = 0;
+    GLuint vao           = 0;
+    GLint angleLocation  = -1;
+    GLint textureUniform = -1;
+#if !defined(__EMSCRIPTEN__)
+    GLFWwindow *window   = nullptr;
+#endif
+};
+
+FrameState gFrameState;
+
+void GetFramebufferSize(int *width, int *height)
+{
+#if defined(__EMSCRIPTEN__)
+    if (emscripten_get_canvas_element_size(kCanvasSelector, width, height) !=
+            EMSCRIPTEN_RESULT_SUCCESS ||
+        *width <= 0 || *height <= 0)
+    {
+        *width  = kWidth;
+        *height = kHeight;
+    }
+#else
+    glfwGetFramebufferSize(gFrameState.window, width, height);
+#endif
+}
+
+// Returns false when a GL error was reported, which stops the loop.
+bool RenderFrame()
+{
+    int framebufferWidth  = 0;
+    int framebufferHeight = 0;
+    GetFramebufferSize(&framebufferWidth, &framebufferHeight);
+    if (framebufferWidth == 0 || framebufferHeight == 0)
+    {
+        return true;  // minimised
+    }
+
+    glViewport(0, 0, framebufferWidth, framebufferHeight);
+    glClearColor(0.16f, 0.20f, 0.32f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    glUseProgram(gFrameState.program);
+
+    glUniform1f(gFrameState.angleLocation, static_cast<GLfloat>(NowSeconds()) * 0.6f);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, gFrameState.texture);
+    glUniform1i(gFrameState.textureUniform, 0);
+
+    glBindVertexArray(gFrameState.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    const GLenum error = glGetError();
+    if (error != GL_NO_ERROR)
+    {
+        std::fprintf(stderr, "glGetError() = 0x%04x\n", error);
+        return false;
+    }
+
+    // Present through the WebGPU swap chain.
+    eglSwapBuffers(gFrameState.display, gFrameState.surface);
+    return true;
+}
+
+#if defined(__EMSCRIPTEN__)
+void RenderFrameCallback()
+{
+    if (!RenderFrame())
+    {
+        emscripten_cancel_main_loop();
+    }
+}
+#endif
+
 }  // namespace
 
 int main()
 {
-    // ---------------------------------------------------------------- GLFW ---
+    // --------------------------------------------------------------- window ---
+#if defined(__EMSCRIPTEN__)
+    // The page owns the canvas; there is nothing to create here. The browser's
+    // event loop drives the frames (see emscripten_set_main_loop below).
+#else
     // Force X11: the example uses the X11 window surface path of the backend.
     glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
     if (glfwInit() != GLFW_TRUE)
@@ -211,28 +320,34 @@ int main()
     {
         Fail("glfwCreateWindow() failed");
     }
-
-    Display *x11Display = glfwGetX11Display();
-    Window x11Window    = glfwGetX11Window(window);
-    if (x11Display == nullptr || x11Window == 0)
-    {
-        Fail("could not obtain the native X11 window (GLFW built without X11 support?)");
-    }
+#endif
 
     // ----------------------------------------------------------------- EGL ---
     const EGLint displayAttribs[] = {
         EGL_PLATFORM_ANGLE_TYPE_ANGLE,
         EGL_PLATFORM_ANGLE_TYPE_WEBGPU_ANGLE,
+#if !defined(__EMSCRIPTEN__)
         EGL_PLATFORM_ANGLE_NATIVE_PLATFORM_TYPE_ANGLE,
         EGL_PLATFORM_X11_EXT,
+#endif
         EGL_NONE,
     };
 
-    EGLDisplay display = eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE, x11Display,
+#if defined(__EMSCRIPTEN__)
+    void *nativeDisplay = nullptr;
+#else
+    void *nativeDisplay = glfwGetX11Display();
+    if (nativeDisplay == nullptr || glfwGetX11Window(window) == 0)
+    {
+        Fail("could not obtain the native X11 window (GLFW built without X11 support?)");
+    }
+#endif
+
+    EGLDisplay display = eglGetPlatformDisplayEXT(EGL_PLATFORM_ANGLE_ANGLE, nativeDisplay,
                                                   displayAttribs);
     if (display == EGL_NO_DISPLAY)
     {
-        Fail("eglGetPlatformDisplayEXT(WebGPU, X11) returned EGL_NO_DISPLAY");
+        Fail("eglGetPlatformDisplayEXT(WebGPU) returned EGL_NO_DISPLAY");
     }
 
     EGLint major = 0;
@@ -268,7 +383,17 @@ int main()
         Fail("eglChooseConfig() found no EGL_WINDOW_BIT configuration");
     }
 
-    EGLSurface surface = eglCreateWindowSurface(display, config, x11Window, nullptr);
+#if defined(__EMSCRIPTEN__)
+    // eglplatform.h types EGLNativeWindowType as an int on Emscripten, so the
+    // canvas selector travels as the pointer it is; the backend's window surface
+    // turns it back into a WGPUEmscriptenSurfaceSourceCanvasHTMLSelector.
+    const EGLNativeWindowType nativeWindow =
+        static_cast<EGLNativeWindowType>(reinterpret_cast<uintptr_t>(kCanvasSelector));
+#else
+    const EGLNativeWindowType nativeWindow = glfwGetX11Window(window);
+#endif
+
+    EGLSurface surface = eglCreateWindowSurface(display, config, nativeWindow, nullptr);
     if (surface == EGL_NO_SURFACE)
     {
         std::fprintf(stderr, "eglCreateWindowSurface() failed (EGL error 0x%04x)\n", eglGetError());
@@ -301,42 +426,25 @@ int main()
     GLint textureUniform = glGetUniformLocation(program, "uTexture");
 
     // ----------------------------------------------------------------- loop ---
+    // The frame work is shared: the native build drives it from its own loop, the
+    // wasm build from the browser's event loop.
+    gFrameState = {display, surface, program, texture, vao, angleLocation, textureUniform};
+#if !defined(__EMSCRIPTEN__)
+    gFrameState.window = window;
+#endif
+
+#if defined(__EMSCRIPTEN__)
+    // main() returns immediately; the runtime stays alive with the loop
+    // registered. Page teardown takes the place of "window closed".
+    emscripten_set_main_loop(RenderFrameCallback, 0, 0);
+#else
     while (glfwWindowShouldClose(window) == GLFW_FALSE)
     {
         glfwPollEvents();
-
-        int framebufferWidth  = 0;
-        int framebufferHeight = 0;
-        glfwGetFramebufferSize(window, &framebufferWidth, &framebufferHeight);
-        if (framebufferWidth == 0 || framebufferHeight == 0)
+        if (!RenderFrame())
         {
-            continue;  // minimised
-        }
-
-        glViewport(0, 0, framebufferWidth, framebufferHeight);
-        glClearColor(0.16f, 0.20f, 0.32f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-        glUseProgram(program);
-
-        glUniform1f(angleLocation, static_cast<GLfloat>(glfwGetTime()) * 0.6f);
-
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, texture);
-        glUniform1i(textureUniform, 0);
-
-        glBindVertexArray(vao);
-        glDrawArrays(GL_TRIANGLES, 0, 6);
-
-        const GLenum error = glGetError();
-        if (error != GL_NO_ERROR)
-        {
-            std::fprintf(stderr, "glGetError() = 0x%04x\n", error);
             break;
         }
-
-        // Present through the WebGPU swap chain.
-        eglSwapBuffers(display, surface);
     }
 
     // --------------------------------------------------------------- clean up ---
@@ -351,5 +459,6 @@ int main()
 
     glfwDestroyWindow(window);
     glfwTerminate();
+#endif
     return EXIT_SUCCESS;
 }

@@ -1,39 +1,52 @@
 [submodule "thirdparty/abseil-cpp"]
 	path = thirdparty/abseil-cpp
 	url = https://chromium.googlesource.com/chromium/src/third_party/abseil-cpp
+	ignore = all
 [submodule "thirdparty/jinja2"]
 	path = thirdparty/jinja2
 	url = https://chromium.googlesource.com/chromium/src/third_party/jinja2
+	ignore = all
 [submodule "thirdparty/spirv-tools"]
 	path = thirdparty/spirv-tools
 	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/SPIRV-Tools
+	ignore = all
 [submodule "thirdparty/spirv-headers"]
 	path = thirdparty/spirv-headers
 	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/SPIRV-Headers
+	ignore = all
 [submodule "thirdparty/vulkan-headers"]
 	path = thirdparty/vulkan-headers
 	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/Vulkan-Headers
+	ignore = all
 [submodule "thirdparty/vulkan-loader"]
 	path = thirdparty/vulkan-loader
 	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/Vulkan-Loader
+	ignore = all
 [submodule "thirdparty/vulkan-utility-libraries"]
 	path = thirdparty/vulkan-utility-libraries
 	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/Vulkan-Utility-Libraries
+	ignore = all
 [submodule "thirdparty/glslang"]
 	path = thirdparty/glslang
 	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/glslang
+	ignore = all
 [submodule "thirdparty/googletest"]
 	path = thirdparty/googletest
 	url = https://chromium.googlesource.com/external/github.com/google/googletest
+	ignore = all
 [submodule "thirdparty/EGL-Registry"]
 	path = thirdparty/EGL-Registry
 	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/EGL-Registry
+	ignore = all
 [submodule "thirdparty/OpenGL-Registry"]
 	path = thirdparty/OpenGL-Registry
 	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/OpenGL-Registry
+	ignore = all
 [submodule "thirdparty/zlib"]
 	path = thirdparty/zlib
 	url = https://chromium.googlesource.com/chromium/src/third_party/zlib
+	ignore = all
 [submodule "thirdparty/dawn"]
 	path = thirdparty/dawn
 	url = https://dawn.googlesource.com/dawn
+	ignore = all

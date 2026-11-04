@@ -200,13 +200,15 @@ function(angle_portable_source rel_path out_var)
         # the way the native backends do. wgpuSurfacePresent is not implemented
         # there at all, so it has to go too.
         #
-        # The texture taken here, while the surface is being created, belongs to
-        # the task that initialized EGL and is gone by the time the first frame
-        # runs, so mFrameTextureAcquired is deliberately left false and the first
-        # frame acquires its own.
+        # initializeImpl() deliberately does not take a texture: the one it could
+        # take belongs to the task that initialized EGL, and that task can be
+        # split by an Asyncify suspension (shader compilation waits), after which
+        # the browser has already destroyed it. Commands recorded against it would
+        # then be submitted against a dead texture ("Destroyed texture used in a
+        # submit"). The first frame acquires its own, inside its own task.
         angle_patched_source("${rel_path}"
             "    ANGLE_TRY(configureSurface(display, size));\n    ANGLE_TRY(updateCurrentTexture(display));\n\n    return angle::Result::Continue;\n}"
-            "    mDisplay = display;\n\n    ANGLE_TRY(configureSurface(display, size));\n    ANGLE_TRY(updateCurrentTexture(display));\n\n    return angle::Result::Continue;\n}\n\nangle::Result WindowSurfaceWgpu::acquireTextureForFrame()\n{\n    if (mFrameTextureAcquired || mDisplay == nullptr)\n    {\n        return angle::Result::Continue;\n    }\n    mFrameTextureAcquired = true;\n    return updateCurrentTexture(mDisplay);\n}"
+            "    mDisplay = display;\n\n    ANGLE_TRY(configureSurface(display, size));\n\n    return angle::Result::Continue;\n}\n\nangle::Result WindowSurfaceWgpu::acquireTextureForFrame()\n{\n    if (mFrameTextureAcquired || mDisplay == nullptr)\n    {\n        return angle::Result::Continue;\n    }\n    mFrameTextureAcquired = true;\n\n    // Reconfiguring the surface destroys the swap-chain textures, so a pending\n    // resize has to be applied *before* the frame's texture is taken.\n    gl::Extents size;\n    ANGLE_TRY(getCurrentWindowSize(mDisplay, &size));\n    if (size != mCurrentSurfaceSize)\n    {\n        ANGLE_TRY(configureSurface(mDisplay, size));\n    }\n\n    return updateCurrentTexture(mDisplay);\n}"
             _patched)
 
         angle_patched_source("${rel_path}"
@@ -216,7 +218,7 @@ function(angle_portable_source rel_path out_var)
 
         angle_patched_source("${rel_path}"
             "    gl::Extents size;\n    ANGLE_TRY(getCurrentWindowSize(display, &size));\n    if (size != mCurrentSurfaceSize)\n    {\n        ANGLE_TRY(configureSurface(display, size));\n    }\n\n    ANGLE_TRY(updateCurrentTexture(display));"
-            "    gl::Extents size;\n    ANGLE_TRY(getCurrentWindowSize(display, &size));\n    if (size != mCurrentSurfaceSize)\n    {\n        ANGLE_TRY(configureSurface(display, size));\n    }\n\n    // This frame's canvas texture is invalid from here on; the next frame\n    // acquires a fresh one before its first render pass.\n    mFrameTextureAcquired = false;"
+            "    // The surface is reconfigured at the start of the next frame, before its\n    // texture is acquired (see acquireTextureForFrame): reconfiguring here would\n    // destroy the texture the submit above already references.\n\n    // This frame's canvas texture is invalid from here on; the next frame\n    // acquires a fresh one before its first render pass.\n    mFrameTextureAcquired = false;"
             _patched "${_patched}")
 
         # The backend asks for RenderAttachment | CopySrc | CopyDst |
@@ -255,6 +257,17 @@ function(angle_portable_source rel_path out_var)
             "    ASSERT(clearDepth || clearStencil || clearColor);\n\n    // A clear may be the first command of the frame, so refresh before the\n    // render pass below reads the attachment's texture view.\n    ANGLE_TRY(AcquireSurfaceTextureForFrame(mState));\n\n    ContextWgpu *contextWgpu = GetImplAs<ContextWgpu>(context);"
             _patched "${_patched}")
 
+        # Syncing the framebuffer can build (and start) a render pass from the
+        # attachment views - addNewColorAttachments() is fed by
+        # flushAttachmentUpdates() - so the frame's surface texture has to be
+        # refreshed before that happens, not only in the clear/draw paths.
+        # Otherwise the pass still references the previous frame's canvas
+        # texture and the submit fails with "Destroyed texture used in a submit".
+        angle_patched_source("${rel_path}"
+            "angle::Result FramebufferWgpu::syncState(const gl::Context *context,\n                                         GLenum binding,\n                                         const gl::Framebuffer::DirtyBits &dirtyBits,\n                                         gl::Command command)\n{\n    ContextWgpu *contextWgpu         = webgpu::GetImpl(context);"
+            "angle::Result FramebufferWgpu::syncState(const gl::Context *context,\n                                         GLenum binding,\n                                         const gl::Framebuffer::DirtyBits &dirtyBits,\n                                         gl::Command command)\n{\n    ContextWgpu *contextWgpu         = webgpu::GetImpl(context);\n\n    ANGLE_TRY(AcquireSurfaceTextureForFrame(mState));"
+            _patched "${_patched}")
+
         angle_patched_source("${rel_path}"
             "angle::Result FramebufferWgpu::flushDeferredClears(ContextWgpu *contextWgpu)\n{\n    if (mDeferredClears.empty())"
             "angle::Result FramebufferWgpu::flushDeferredClears(ContextWgpu *contextWgpu)\n{\n    ANGLE_TRY(AcquireSurfaceTextureForFrame(mState));\n    if (mDeferredClears.empty())"
@@ -268,6 +281,27 @@ function(angle_portable_source rel_path out_var)
         set(${out_var} "${_patched}" PARENT_SCOPE)
         return()
     endif()
+    if(rel_path STREQUAL "src/libANGLE/renderer/wgpu/ContextWgpu.cpp")
+        # WebGPU vertex buffers are a flat array: RenderPipelineDesc::createPipeline
+        # walks the GL attributes in ascending order and gives each *enabled* one
+        # the next free slot, so a slot is an attribute's rank among the enabled
+        # attributes, not its GL index. handleDirtyVertexBuffers bound by GL
+        # index, which only agrees when the enabled attributes are contiguous.
+        # OpenSceneGraph enables locations 0 (osg_Vertex) and 2 (osg_Color), so
+        # slot 1 was left unset and every draw failed with
+        # "Vertex buffer slot 1 required by [RenderPipeline] was not set".
+        #
+        # The pipeline declares a slot for every enabled attribute, while the
+        # dirty mask only covers the ones active in the shader; binding every
+        # enabled attribute here keeps both sides in step.
+        angle_patched_source("${rel_path}"
+            "    VertexArrayWgpu *vertexArrayWgpu = GetImplAs<VertexArrayWgpu>(mState.getVertexArray());\n    for (size_t slot : slots)\n    {\n        const VertexBufferWithOffset &buffer = vertexArrayWgpu->getVertexBuffer(slot);\n        if (!buffer.buffer)\n        {\n            // Missing default attribute support\n            ASSERT(!mState.getVertexArray()->getVertexAttribute(slot).enabled);\n            UNIMPLEMENTED();\n            continue;\n        }\n        if (buffer.buffer->getMappedState())\n        {\n            ANGLE_TRY(buffer.buffer->unmap());\n        }\n        mCommandBuffer.setVertexBuffer(static_cast<uint32_t>(slot), buffer.buffer->getBuffer(),\n                                       buffer.offset, WGPU_WHOLE_SIZE);\n    }"
+            "    VertexArrayWgpu *vertexArrayWgpu        = GetImplAs<VertexArrayWgpu>(mState.getVertexArray());\n    const gl::VertexArray *vertexArray = mState.getVertexArray();\n\n    // See this file's patch comment in cmake/angle.cmake: the WebGPU slot of an\n    // attribute is its rank among the enabled attributes.\n    uint32_t wgpuSlot = 0;\n    for (size_t attribIndex = 0; attribIndex < gl::MAX_VERTEX_ATTRIBS; ++attribIndex)\n    {\n        if (!vertexArray->getVertexAttribute(attribIndex).enabled)\n        {\n            continue;\n        }\n\n        const VertexBufferWithOffset &buffer = vertexArrayWgpu->getVertexBuffer(attribIndex);\n        if (buffer.buffer)\n        {\n            if (buffer.buffer->getMappedState())\n            {\n                ANGLE_TRY(buffer.buffer->unmap());\n            }\n            mCommandBuffer.setVertexBuffer(wgpuSlot, buffer.buffer->getBuffer(), buffer.offset,\n                                           WGPU_WHOLE_SIZE);\n        }\n        ++wgpuSlot;\n    }\n\n    (void)slots;"
+            _patched)
+
+        set(${out_var} "${_patched}" PARENT_SCOPE)
+        return()
+    endif()
     if(rel_path STREQUAL "src/libANGLE/renderer/wgpu/wgpu_utils.cpp")
         # MAX_COMBINED_SHADER_OUTPUT_RESOURCES is hard-coded to 0, so any
         # fragment shader that writes an output fails to link. The spec requires
@@ -276,6 +310,19 @@ function(angle_portable_source rel_path out_var)
             "    glCaps->maxCombinedShaderOutputResources = 0;"
             "    glCaps->maxCombinedShaderOutputResources = glCaps->maxDrawBuffers;"
             _patched)
+
+        # WebGPU guarantees 16 vertex attributes. maxVertexBuffers (8 by default)
+        # only limits how many buffers those attributes may be spread over, which
+        # is what maxVertexAttribBindings already covers. Reporting 8 here makes
+        # GL_MAX_VERTEX_ATTRIBS 8, and a GL renderer that binds its attribute
+        # aliases above that (OpenSceneGraph uses locations 0..12 for
+        # osg_Vertex/osg_Normal/osg_Color/osg_MultiTexCoord0..7/
+        # osg_SecondaryColor/osg_FogCoord) then gets GL_INVALID_VALUE from every
+        # glBindAttribLocation, which breaks program linking.
+        angle_patched_source("${rel_path}"
+            "    glCaps->maxVertexAttributes = rx::LimitToInt(\n        limitsWgpu.maxVertexBuffers);  // WebGPU has maxVertexBuffers and maxVertexAttributes but\n                                       // since each vertex attribute can use a unique buffer, we\n                                       // are limited by the total number of vertex buffers"
+            "    glCaps->maxVertexAttributes = rx::LimitToInt(limitsWgpu.maxVertexAttributes);"
+            _patched "${_patched}")
 
         if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
             # A packed depth/stencil attachment with no recorded clear keeps the

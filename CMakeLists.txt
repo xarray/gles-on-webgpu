@@ -63,6 +63,11 @@ implementation), 'wasm' (Emscripten, the browser's WebGPU through the \
 emdawnwebgpu port) or 'auto' to pick from the toolchain.")
 set_property(CACHE GLES_ON_WEBGPU_PLATFORM PROPERTY STRINGS auto native wasm)
 
+option(GLES_ON_WEBGPU_WASM_PTHREAD
+       "Compile and link the wasm build with -pthread (needed when the rest of a \
+program, e.g. OpenSceneGraph, is built with it; the page then has to be served \
+with COOP/COEP so SharedArrayBuffer is available)" OFF)
+
 if(GLES_ON_WEBGPU_PLATFORM STREQUAL "auto")
     if(EMSCRIPTEN)
         set(GLES_ON_WEBGPU_PLATFORM "wasm")
@@ -108,6 +113,16 @@ if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
             "wasm build.")
         set(GLES_ON_WEBGPU_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     endif()
+endif()
+
+if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm" AND GLES_ON_WEBGPU_WASM_PTHREAD)
+    # Emscripten's linker rejects a -pthread link as soon as a single object was
+    # not compiled with atomics/bulk-memory, so the flag has to reach every
+    # compile command as well, not just the link.
+    add_compile_options(-pthread)
+    add_link_options(-pthread)
+    message(STATUS
+        "gles-on-webgpu: wasm build uses -pthread; serve the page with COOP/COEP")
 endif()
 
 if(NOT EXISTS "${ANGLE_DIR}/src/libANGLE/Display.cpp")

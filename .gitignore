@@ -2,6 +2,7 @@
 build/
 out/
 out-wasm/
+out-wasm-pthread/
 cmake-build-*/
 *.o
 *.a

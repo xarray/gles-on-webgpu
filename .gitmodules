@@ -8,39 +8,39 @@
 	ignore = all
 [submodule "thirdparty/spirv-tools"]
 	path = thirdparty/spirv-tools
-	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/SPIRV-Tools
+	url = https://github.com/KhronosGroup/SPIRV-Tools
 	ignore = all
 [submodule "thirdparty/spirv-headers"]
 	path = thirdparty/spirv-headers
-	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/SPIRV-Headers
+	url = https://github.com/KhronosGroup/SPIRV-Headers
 	ignore = all
 [submodule "thirdparty/vulkan-headers"]
 	path = thirdparty/vulkan-headers
-	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/Vulkan-Headers
+	url = https://github.com/KhronosGroup/Vulkan-Headers
 	ignore = all
 [submodule "thirdparty/vulkan-loader"]
 	path = thirdparty/vulkan-loader
-	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/Vulkan-Loader
+	url = https://github.com/KhronosGroup/Vulkan-Loader
 	ignore = all
 [submodule "thirdparty/vulkan-utility-libraries"]
 	path = thirdparty/vulkan-utility-libraries
-	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/Vulkan-Utility-Libraries
+	url = https://github.com/KhronosGroup/Vulkan-Utility-Libraries
 	ignore = all
 [submodule "thirdparty/glslang"]
 	path = thirdparty/glslang
-	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/glslang
+	url = https://github.com/KhronosGroup/glslang
 	ignore = all
 [submodule "thirdparty/googletest"]
 	path = thirdparty/googletest
-	url = https://chromium.googlesource.com/external/github.com/google/googletest
+	url = https://github.com/google/googletest
 	ignore = all
 [submodule "thirdparty/EGL-Registry"]
 	path = thirdparty/EGL-Registry
-	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/EGL-Registry
+	url = https://github.com/KhronosGroup/EGL-Registry
 	ignore = all
 [submodule "thirdparty/OpenGL-Registry"]
 	path = thirdparty/OpenGL-Registry
-	url = https://chromium.googlesource.com/external/github.com/KhronosGroup/OpenGL-Registry
+	url = https://github.com/KhronosGroup/OpenGL-Registry
 	ignore = all
 [submodule "thirdparty/zlib"]
 	path = thirdparty/zlib

@@ -55,8 +55,22 @@ Managed as git submodules under `thirdparty/`:
 Fetch them with:
 
 ```sh
-git submodule update --init --recursive
+git submodule update --init
 ```
+
+This is deliberately **not** `--recursive`. `thirdparty/dawn` carries 67 nested
+submodules of its own — mostly Chromium toolchain (`depot_tools`, `catapult`,
+`mesa`, SwiftShader, `vulkan-validation-layers`, ...) that this project never
+builds — and pulling them over `chromium.googlesource.com` is by far the slowest
+part of a fresh checkout. If you ever need one, initialise it on demand instead
+of recursing: `git submodule update --init thirdparty/dawn/third_party/<name>`.
+
+Where the pinned revision exists upstream, the submodule URLs point at GitHub
+(the Khronos and Google projects) rather than Chromium's Git, which is often
+very slow to reach. `abseil-cpp`, `jinja2`, `zlib` and `dawn` cannot be swapped —
+they are Chromium-patched copies or the Dawn project itself (`zlib` in particular
+ships `google/compression_utils_portable.cc`, which upstream `madler/zlib` does
+not have) — and stay on their original hosts.
 
 (Only the native build needs these. The wasm build takes its WebGPU
 implementation from the browser through Emscripten's `emdawnwebgpu` port, so it
@@ -73,7 +87,7 @@ with `jinja2` + `markupsafe` (Dawn's generators), and — for the window example
 a Vulkan driver, X11 development files including `libx11-xcb-dev`, and GLFW 3.
 
 ```sh
-git submodule update --init --recursive
+git submodule update --init
 cmake -S . -B out
 cmake --build out -j"$(nproc)"
 ctest --test-dir out --output-on-failure

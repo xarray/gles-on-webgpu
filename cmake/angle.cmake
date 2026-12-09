@@ -170,6 +170,23 @@ function(angle_portable_source rel_path out_var)
                 "#if defined(ANGLE_PLATFORM_LINUX) && !defined(ANGLE_USE_X11) && !defined(ANGLE_USE_WAYLAND)"
                 "#if defined(ANGLE_PLATFORM_LINUX) && !defined(ANGLE_USE_X11) && !defined(ANGLE_USE_WAYLAND) && !defined(EMSCRIPTEN)"
                 _patched "${_patched}")
+
+            # The backend compiles with WGPU_SKIP_DECLARATIONS, so the webgpu.h
+            # entry points are not declared here. Compressed textures can only be
+            # created when the device was requested with the optional
+            # texture-compression-bc feature, which needs this one entry point.
+            angle_patched_source("${rel_path}"
+                "#include <dawn/dawn_proc.h>"
+                "#include <dawn/dawn_proc.h>\n\nextern \"C\" WGPUBool wgpuAdapterHasFeature(WGPUAdapter adapter,\n                                              WGPUFeatureName feature);"
+                _patched "${_patched}")
+
+            # Compressed textures (S3TC/DXT and friends) need the optional BC
+            # feature; without it the browser refuses to create a bc*-unorm
+            # texture, and the textures in Sponza.osgb are DXT5/DXT1.
+            angle_patched_source("${rel_path}"
+                "    std::vector<WGPUFeatureName> requiredFeatures;  // empty for now"
+                "    std::vector<WGPUFeatureName> requiredFeatures;\n    if (wgpuAdapterHasFeature(mAdapter.get(), WGPUFeatureName_TextureCompressionBC))\n    {\n        requiredFeatures.push_back(WGPUFeatureName_TextureCompressionBC);\n    }"
+                _patched "${_patched}")
         endif()
 
         set(${out_var} "${_patched}" PARENT_SCOPE)
@@ -226,12 +243,12 @@ function(angle_portable_source rel_path out_var)
         # browser-side implementation of wgpuSurfaceGetCapabilities reports the
         # formats, present modes and alpha modes but not the usages, so that
         # intersection would come out as 0 and wgpuSurfaceConfigure would then
-        # create the swap-chain texture with no usage at all. Surface textures are
-        # always usable as render attachments, so start from that and only widen
-        # when the surface does advertise more.
+        # create the swap-chain texture with no usage at all. RenderAttachment is
+        # always supported and CopySrc keeps glReadPixels working on the default
+        # framebuffer.
         angle_patched_source("${rel_path}"
             "    mSurfaceTextureUsage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc |\n                           WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;\n    ASSERT((surfaceCapabilities.usages & mSurfaceTextureUsage) == mSurfaceTextureUsage);"
-            "    mSurfaceTextureUsage = WGPUTextureUsage_RenderAttachment;\n    if (surfaceCapabilities.usages != 0)\n    {\n        mSurfaceTextureUsage = static_cast<WGPUTextureUsage>(\n            surfaceCapabilities.usages &\n            (WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc |\n             WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding));\n    }"
+            "    mSurfaceTextureUsage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;\n    if (surfaceCapabilities.usages != 0)\n    {\n        mSurfaceTextureUsage = static_cast<WGPUTextureUsage>(\n            surfaceCapabilities.usages &\n            (WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc |\n             WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding));\n    }"
             _patched "${_patched}")
 
         set(${out_var} "${_patched}" PARENT_SCOPE)
@@ -299,6 +316,21 @@ function(angle_portable_source rel_path out_var)
             "    VertexArrayWgpu *vertexArrayWgpu        = GetImplAs<VertexArrayWgpu>(mState.getVertexArray());\n    const gl::VertexArray *vertexArray = mState.getVertexArray();\n\n    // See this file's patch comment in cmake/angle.cmake: the WebGPU slot of an\n    // attribute is its rank among the enabled attributes.\n    uint32_t wgpuSlot = 0;\n    for (size_t attribIndex = 0; attribIndex < gl::MAX_VERTEX_ATTRIBS; ++attribIndex)\n    {\n        if (!vertexArray->getVertexAttribute(attribIndex).enabled)\n        {\n            continue;\n        }\n\n        const VertexBufferWithOffset &buffer = vertexArrayWgpu->getVertexBuffer(attribIndex);\n        if (buffer.buffer)\n        {\n            if (buffer.buffer->getMappedState())\n            {\n                ANGLE_TRY(buffer.buffer->unmap());\n            }\n            mCommandBuffer.setVertexBuffer(wgpuSlot, buffer.buffer->getBuffer(), buffer.offset,\n                                           WGPU_WHOLE_SIZE);\n        }\n        ++wgpuSlot;\n    }\n\n    (void)slots;"
             _patched)
 
+        # glDepthMask() never reached the pipeline: DIRTY_BIT_DEPTH_MASK was
+        # ignored, so every pipeline kept the zero-initialized
+        # depthWriteEnabled=false and opaque geometry never wrote depth, which
+        # looks like depth testing being off. Depth writes also depend on
+        # GL_DEPTH_TEST, so both dirty bits feed the same value.
+        angle_patched_source("${rel_path}"
+            "            case gl::state::DIRTY_BIT_DEPTH_TEST_ENABLED:\n                // Enabled and func get combined into one state in WebGPU. Only sync it once.\n                iter.setLaterBit(gl::state::DIRTY_BIT_DEPTH_FUNC);\n                break;"
+            "            case gl::state::DIRTY_BIT_DEPTH_TEST_ENABLED:\n                // Enabled and func get combined into one state in WebGPU. Only sync it once.\n                iter.setLaterBit(gl::state::DIRTY_BIT_DEPTH_FUNC);\n                // Depth writes only happen while depth testing is enabled.\n                iter.setLaterBit(gl::state::DIRTY_BIT_DEPTH_MASK);\n                break;"
+            _patched "${_patched}")
+
+        angle_patched_source("${rel_path}"
+            "            case gl::state::DIRTY_BIT_DEPTH_MASK:\n                break;"
+            "            case gl::state::DIRTY_BIT_DEPTH_MASK:\n                if (mRenderPipelineDesc.setDepthWriteEnabled(\n                        glState.getDepthStencilState().depthMask &&\n                        glState.getDepthStencilState().depthTest))\n                {\n                    invalidateCurrentRenderPipeline();\n                }\n                break;"
+            _patched "${_patched}")
+
         set(${out_var} "${_patched}" PARENT_SCOPE)
         return()
     endif()
@@ -322,6 +354,19 @@ function(angle_portable_source rel_path out_var)
         angle_patched_source("${rel_path}"
             "    glCaps->maxVertexAttributes = rx::LimitToInt(\n        limitsWgpu.maxVertexBuffers);  // WebGPU has maxVertexBuffers and maxVertexAttributes but\n                                       // since each vertex attribute can use a unique buffer, we\n                                       // are limited by the total number of vertex buffers"
             "    glCaps->maxVertexAttributes = rx::LimitToInt(limitsWgpu.maxVertexAttributes);"
+            _patched "${_patched}")
+
+        # Compressed textures. The proc table has no entry point to query the
+        # adapter's optional WebGPU features, and every browser that ships WebGPU
+        # on desktop reports texture-compression-bc, which the format table maps
+        # onto the BC formats. The S3TC flags below are the ones ANGLE's format
+        # table actually gates the DXT1/DXT3/DXT5 formats on. Without them the
+        # front-end rejects compressed textures with GL_INVALID_ENUM before the
+        # backend sees them, which is what happened to the DXT5/DXT1 textures
+        # embedded in OpenSceneGraph's Sponza.osgb.
+        angle_patched_source("${rel_path}"
+            "    glExtensions->textureStorageEXT = true;\n    glExtensions->rgb8Rgba8OES      = true;"
+            "    glExtensions->textureStorageEXT = true;\n    glExtensions->rgb8Rgba8OES      = true;\n\n    glExtensions->textureCompressionS3tcEXT     = true;\n    glExtensions->textureCompressionS3tcSrgbEXT = true;\n    glExtensions->textureCompressionDxt1EXT     = true;\n    glExtensions->textureCompressionDxt3ANGLE   = true;\n    glExtensions->textureCompressionDxt5ANGLE   = true;\n    glExtensions->textureCompressionRgtcEXT     = true;\n    glExtensions->textureCompressionBptcEXT     = true;"
             _patched "${_patched}")
 
         if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")

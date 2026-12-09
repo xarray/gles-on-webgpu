@@ -241,6 +241,17 @@ bool RenderPipelineDesc::setDepthFunc(WGPUCompareFunction compareFunc)
     return true;
 }
 
+bool RenderPipelineDesc::setDepthWriteEnabled(bool enabled)
+{
+    const uint8_t value = enabled ? 1 : 0;
+    if (mDepthStencilState.depthWriteEnabled == value)
+    {
+        return false;
+    }
+    SetBitField(mDepthStencilState.depthWriteEnabled, value);
+    return true;
+}
+
 bool RenderPipelineDesc::setStencilFrontFunc(WGPUCompareFunction compareFunc)
 {
     if (mDepthStencilState.stencilFrontCompare == static_cast<uint8_t>(compareFunc))

@@ -188,7 +188,17 @@ angle::Result TextureWgpu::setCompressedImage(const gl::Context *context,
                                               size_t imageSize,
                                               const uint8_t *pixels)
 {
-    return angle::Result::Continue;
+    ContextWgpu *contextWgpu            = GetImplAs<ContextWgpu>(context);
+    const webgpu::Format &webgpuFormat  = contextWgpu->getFormat(internalFormat);
+    if (!webgpuFormat.valid())
+    {
+        UNIMPLEMENTED();
+        return angle::Result::Continue;
+    }
+
+    ANGLE_TRY(redefineLevel(context, webgpuFormat, index, size));
+    return setCompressedSubImage(context, index, gl::Box(gl::kOffsetZero, size), internalFormat,
+                                 unpack, imageSize, pixels);
 }
 
 angle::Result TextureWgpu::setCompressedSubImage(const gl::Context *context,
@@ -199,6 +209,48 @@ angle::Result TextureWgpu::setCompressedSubImage(const gl::Context *context,
                                                  size_t imageSize,
                                                  const uint8_t *pixels)
 {
+    ContextWgpu *contextWgpu           = GetImplAs<ContextWgpu>(context);
+    const webgpu::Format &webgpuFormat = contextWgpu->getFormat(format);
+    if (!webgpuFormat.valid())
+    {
+        UNIMPLEMENTED();
+        return angle::Result::Continue;
+    }
+
+    const gl::InternalFormat &formatInfo = webgpuFormat.getInternalFormatInfo(GL_UNSIGNED_BYTE);
+    const uint32_t blockWidth  = std::max(1u, formatInfo.compressedBlockWidth);
+    const uint32_t blockHeight = std::max(1u, formatInfo.compressedBlockHeight);
+    const uint32_t blocksX     = (static_cast<uint32_t>(area.width) + blockWidth - 1) / blockWidth;
+    const uint32_t blocksY     = (static_cast<uint32_t>(area.height) + blockHeight - 1) / blockHeight;
+    const uint32_t blocksZ     = static_cast<uint32_t>(std::max(1, area.depth));
+    if (blocksX == 0 || blocksY == 0)
+    {
+        return angle::Result::Continue;
+    }
+
+    // The block size is not stored in InternalFormat; imageSize is the exact
+    // amount of compressed data, so it gives the bytes per block.
+    const uint32_t blockBytes =
+        static_cast<uint32_t>(imageSize / (static_cast<size_t>(blocksX) * blocksY * blocksZ));
+    if (blockBytes == 0)
+    {
+        return angle::Result::Continue;
+    }
+
+    GLuint inputRowPitch =
+        unpack.rowLength ? static_cast<GLuint>(unpack.rowLength) * blockBytes : blocksX * blockBytes;
+    GLuint inputDepthPitch = inputRowPitch * blocksY;
+    uint32_t outputRowPitch =
+        roundUp(blocksX * blockBytes, static_cast<uint32_t>(webgpu::kTextureRowSizeAlignment));
+    uint32_t outputDepthPitch = outputRowPitch * blocksY;
+    uint32_t allocationSize   = outputDepthPitch * blocksZ;
+
+    // TODO(anglebug.com/389145696): ignores area.x|y|z
+    ANGLE_TRY(mImage->stageCompressedTextureUpload(
+        contextWgpu, gl::Extents(static_cast<int>(blocksX), static_cast<int>(blocksY),
+                                 static_cast<int>(blocksZ)),
+        inputRowPitch, inputDepthPitch, outputRowPitch, outputDepthPitch, allocationSize, index,
+        pixels));
     return angle::Result::Continue;
 }
 
@@ -799,8 +851,12 @@ angle::Result TextureWgpu::initializeImageImpl(ContextWgpu *contextWgpu,
     WGPUExtent3D wgpuExtents              = gl_wgpu::GetExtent3D(size);
     WGPUTextureDimension textureDimension = gl_wgpu::GetWgpuTextureDimension(mState.getType());
     WGPUTextureUsage textureUsage         = WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst |
-                                    WGPUTextureUsage_RenderAttachment |
                                     WGPUTextureUsage_TextureBinding;
+    // Compressed formats (S3TC/BC etc.) cannot be used as render attachments.
+    if (!webgpuFormat.getInternalFormatInfo(GL_UNSIGNED_BYTE).compressed)
+    {
+        textureUsage |= WGPUTextureUsage_RenderAttachment;
+    }
 
     if (mState.getType() == gl::TextureType::CubeMap)
     {

@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <webgpu/webgpu.h>
 #include <algorithm>
+#include <vector>
 
 #include "libANGLE/Error.h"
 #include "libANGLE/ImageIndex.h"
@@ -86,9 +87,26 @@ struct SubresourceUpdate
         clearData.hasStencil  = hasStencil;
     }
 
+    SubresourceUpdate(UpdateSource targetUpdateSource,
+                      gl::LevelIndex newTargetLevel,
+                      uint32_t newLayerIndex,
+                      uint32_t newLayerCount,
+                      std::vector<uint8_t> &&cpuData,
+                      const WGPUTexelCopyBufferLayout &targetBufferLayout)
+    {
+        updateSource      = targetUpdateSource;
+        textureDataCpu    = std::move(cpuData);
+        textureDataLayout = targetBufferLayout;
+        targetLevel       = newTargetLevel;
+        layerIndex        = newLayerIndex;
+        layerCount        = newLayerCount;
+    }
+
     UpdateSource updateSource;
     ClearUpdate clearData;
     BufferHandle textureData;
+    // Uploads that carry their texels in CPU memory instead of a staging buffer.
+    std::vector<uint8_t> textureDataCpu;
     WGPUTexelCopyBufferLayout textureDataLayout;
 
     gl::LevelIndex targetLevel;
@@ -139,6 +157,18 @@ class ImageHelper : public angle::Subject
                                      uint32_t allocationSize,
                                      const gl::ImageIndex &index,
                                      const uint8_t *pixels);
+
+    // Compressed formats (e.g. the S3TC/BC ones used by Sponza.osgb) are uploaded
+    // block by block: heights and pitches below are measured in blocks, not texels.
+    angle::Result stageCompressedTextureUpload(ContextWgpu *contextWgpu,
+                                               const gl::Extents &blockExtents,
+                                               GLuint inputRowPitch,
+                                               GLuint inputDepthPitch,
+                                               uint32_t outputRowPitch,
+                                               uint32_t outputDepthPitch,
+                                               uint32_t allocationSize,
+                                               const gl::ImageIndex &index,
+                                               const uint8_t *pixels);
 
     void stageClear(gl::LevelIndex targetLevel,
                     ClearValues clearValues,
@@ -231,6 +261,9 @@ class ImageHelper : public angle::Subject
     gl::LevelIndex mFirstAllocatedLevel = gl::LevelIndex(0);
     angle::FormatID mIntendedFormatID;
     angle::FormatID mActualFormatID;
+    // Block size of compressed formats (1x1 for uncompressed formats).
+    uint32_t mCompressionBlockWidth  = 1;
+    uint32_t mCompressionBlockHeight = 1;
 
     std::vector<std::vector<SubresourceUpdate>> mSubresourceQueue;
 };
@@ -296,6 +329,12 @@ class BufferHelper : public angle::NonCopyable
     size_t mRequestedSize = 0;
 
     std::optional<BufferMapState> mMappedState;
+
+    // WebGPU forbids overlapping getMappedRange() calls, while GL lets the caller
+    // update several sub-ranges of one mapped buffer. The first call therefore keeps
+    // the pointer of the whole mapped range and later calls index into it.
+    mutable void *mMappedWritePtr = nullptr;
+    mutable const void *mMappedReadPtr = nullptr;
 };
 
 struct BufferReadback

@@ -118,6 +118,7 @@ typedef WGPUAdapter (*AngleWgpuProcDeviceGetAdapter)(WGPUDevice device);
     X(queueRelease, QueueRelease)                                             \
     X(queueSubmit, QueueSubmit)                                               \
     X(queueWriteBuffer, QueueWriteBuffer)                                     \
+    X(queueWriteTexture, QueueWriteTexture)                                   \
     X(renderBundleAddRef, RenderBundleAddRef)                                 \
     X(renderBundleEncoderAddRef, RenderBundleEncoderAddRef)                   \
     X(renderBundleEncoderRelease, RenderBundleEncoderRelease)                 \

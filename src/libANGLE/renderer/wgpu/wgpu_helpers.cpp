@@ -8,6 +8,8 @@
 #include "common/unsafe_buffers.h"
 
 #include <algorithm>
+#include <cstring>
+#include <vector>
 
 #include "common/PackedGLEnums_autogen.h"
 #include "dawn/dawn_proc_table.h"
@@ -117,6 +119,21 @@ WGPUTextureFormat GetStencilOnlyFormat(WGPUTextureFormat format)
     return format;
 }
 
+void GetCompressionBlockSize(WGPUTextureFormat format, uint32_t *blockWidth, uint32_t *blockHeight)
+{
+    *blockWidth  = 1;
+    *blockHeight = 1;
+
+    const uint32_t value = static_cast<uint32_t>(format);
+    // BC1-BC7, ETC2 and EAC formats all use 4x4 texel blocks.
+    if (value >= static_cast<uint32_t>(WGPUTextureFormat_BC1RGBAUnorm) &&
+        value <= static_cast<uint32_t>(WGPUTextureFormat_EACRG11Snorm))
+    {
+        *blockWidth  = 4;
+        *blockHeight = 4;
+    }
+}
+
 }  // namespace
 
 ImageHelper::ImageHelper() {}
@@ -137,6 +154,8 @@ angle::Result ImageHelper::initImage(const DawnProcTable *wgpu,
     mFirstAllocatedLevel = firstAllocatedLevel;
     mTexture =
         TextureHandle::Acquire(wgpu, wgpu->deviceCreateTexture(device.get(), &mTextureDescriptor));
+    GetCompressionBlockSize(mTextureDescriptor.format, &mCompressionBlockWidth,
+                            &mCompressionBlockHeight);
     mInitialized         = true;
 
     return angle::Result::Continue;
@@ -153,6 +172,8 @@ angle::Result ImageHelper::initExternal(const DawnProcTable *wgpu,
     mTextureDescriptor   = TextureDescriptorFromTexture(wgpu, externalTexture);
     mFirstAllocatedLevel = gl::LevelIndex(0);
     mTexture             = externalTexture;
+    GetCompressionBlockSize(mTextureDescriptor.format, &mCompressionBlockWidth,
+                            &mCompressionBlockHeight);
     mInitialized         = true;
 
     return angle::Result::Continue;
@@ -221,6 +242,18 @@ angle::Result ImageHelper::flushSingleLevelUpdates(ContextWgpu *contextWgpu,
                 // Should support smaller regions.
                 dst.origin = WGPUOrigin3D{0, 0, srcUpdate.layerIndex};
                 copyExtent.depthOrArrayLayers = srcUpdate.layerCount;
+
+                if (!srcUpdate.textureDataCpu.empty())
+                {
+                    // Compressed uploads keep their texels in CPU memory; hand
+                    // them to the queue instead of going through a staging
+                    // buffer (see stageCompressedTextureUpload).
+                    mProcTable->queueWriteTexture(contextWgpu->getQueue().get(), &dst,
+                                                  srcUpdate.textureDataCpu.data(),
+                                                  srcUpdate.textureDataCpu.size(),
+                                                  &srcUpdate.textureDataLayout, &copyExtent);
+                    break;
+                }
 
                 if (!encoder.has_value())
                 {
@@ -349,6 +382,56 @@ angle::Result ImageHelper::stageTextureUpload(ContextWgpu *contextWgpu,
     return angle::Result::Continue;
 }
 
+angle::Result ImageHelper::stageCompressedTextureUpload(ContextWgpu *contextWgpu,
+                                                        const gl::Extents &blockExtents,
+                                                        GLuint inputRowPitch,
+                                                        GLuint inputDepthPitch,
+                                                        uint32_t outputRowPitch,
+                                                        uint32_t outputDepthPitch,
+                                                        uint32_t allocationSize,
+                                                        const gl::ImageIndex &index,
+                                                        const uint8_t *pixels)
+{
+    if (pixels == nullptr)
+    {
+        return angle::Result::Continue;
+    }
+    mProcTable           = webgpu::GetProcs(contextWgpu);
+    gl::LevelIndex levelGL(index.getLevelIndex());
+
+    // Compressed texels are already in the GPU layout, so this only has to move
+    // each block row into the 256-byte aligned rows WebGPU expects. The result
+    // is kept in CPU memory until the update is flushed: a mapped-at-creation
+    // staging buffer is host memory that Chromium accounts against a fixed
+    // budget until the buffer is destroyed, and one buffer per mip level of a
+    // whole scene easily exceeds it.
+    std::vector<uint8_t> staging(allocationSize, 0);
+    uint8_t *data = staging.data();
+    const size_t copyRowBytes = std::min<size_t>(inputRowPitch, outputRowPitch);
+    for (int32_t z = 0; z < blockExtents.depth; ++z)
+    {
+        const uint8_t *srcSlice = pixels + static_cast<size_t>(z) * inputDepthPitch;
+        uint8_t *dstSlice       = data + static_cast<size_t>(z) * outputDepthPitch;
+        for (int32_t y = 0; y < blockExtents.height; ++y)
+        {
+            std::memcpy(dstSlice + static_cast<size_t>(y) * outputRowPitch,
+                        srcSlice + static_cast<size_t>(y) * inputRowPitch, copyRowBytes);
+        }
+    }
+
+    WGPUTexelCopyBufferLayout textureDataLayout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    textureDataLayout.bytesPerRow               = outputRowPitch;
+    textureDataLayout.rowsPerImage              = blockExtents.height;
+
+    appendSubresourceUpdate(
+        levelGL,
+        SubresourceUpdate(UpdateSource::Texture, levelGL,
+                          static_cast<uint32_t>(index.hasLayer() ? index.getLayerIndex() : 0),
+                          static_cast<uint32_t>(index.getLayerCount()), std::move(staging),
+                          textureDataLayout));
+    return angle::Result::Continue;
+}
+
 void ImageHelper::stageClear(gl::LevelIndex targetLevel,
                              ClearValues clearValues,
                              bool hasDepth,
@@ -396,6 +479,8 @@ void ImageHelper::resetImage()
     mTextureDescriptor   = WGPU_TEXTURE_DESCRIPTOR_INIT;
     mInitialized         = false;
     mFirstAllocatedLevel = gl::LevelIndex(0);
+    mCompressionBlockWidth  = 1;
+    mCompressionBlockHeight = 1;
 }
 
 angle::Result ImageHelper::CopyImage(ContextWgpu *contextWgpu,
@@ -725,6 +810,13 @@ WGPUExtent3D ImageHelper::getLevelSize(LevelIndex wgpuLevel) const
         copyExtent.depthOrArrayLayers =
             std::max(1u, copyExtent.depthOrArrayLayers >> wgpuLevel.get());
     }
+    // Copies to compressed textures must cover whole blocks, so use the block-aligned
+    // (virtual) mip level size. This is a no-op for uncompressed formats.
+    copyExtent.width  = ((copyExtent.width + mCompressionBlockWidth - 1) / mCompressionBlockWidth) *
+                       mCompressionBlockWidth;
+    copyExtent.height = ((copyExtent.height + mCompressionBlockHeight - 1) /
+                         mCompressionBlockHeight) *
+                        mCompressionBlockHeight;
     return copyExtent;
 }
 
@@ -754,6 +846,8 @@ void BufferHelper::reset()
     mProcTable = nullptr;
     mBuffer = nullptr;
     mMappedState.reset();
+    mMappedWritePtr = nullptr;
+    mMappedReadPtr  = nullptr;
 }
 
 angle::Result BufferHelper::initBuffer(const DawnProcTable *wgpu,
@@ -818,7 +912,9 @@ angle::Result BufferHelper::mapImmediate(ContextWgpu *context,
 
     ASSERT(waitInfo.completed);
 
-    mMappedState = {mode, safeBufferMapOffset, safeBufferMapSize};
+    mMappedState     = {mode, safeBufferMapOffset, safeBufferMapSize};
+    mMappedWritePtr  = nullptr;
+    mMappedReadPtr   = nullptr;
 
     return angle::Result::Continue;
 }
@@ -829,6 +925,8 @@ angle::Result BufferHelper::unmap()
     {
         mProcTable->bufferUnmap(mBuffer.get());
         mMappedState.reset();
+        mMappedWritePtr = nullptr;
+        mMappedReadPtr  = nullptr;
     }
     return angle::Result::Continue;
 }
@@ -840,11 +938,14 @@ uint8_t *BufferHelper::getMapWritePointer(size_t offset, size_t size) const
     ASSERT(mMappedState->offset <= offset);
     ASSERT(mMappedState->offset + mMappedState->size >= offset + size);
 
-    void *mapPtr = mProcTable->bufferGetMappedRange(mBuffer.get(), GetSafeBufferMapOffset(offset),
-                                                    GetSafeBufferMapSize(offset, size));
-    ASSERT(mapPtr);
+    if (!mMappedWritePtr)
+    {
+        mMappedWritePtr = mProcTable->bufferGetMappedRange(mBuffer.get(), mMappedState->offset,
+                                                          mMappedState->size);
+    }
+    ASSERT(mMappedWritePtr);
 
-    return AdjustMapPointerForOffset(static_cast<uint8_t *>(mapPtr), offset);
+    return static_cast<uint8_t *>(mMappedWritePtr) + (offset - mMappedState->offset);
 }
 
 const uint8_t *BufferHelper::getMapReadPointer(size_t offset, size_t size) const
@@ -856,11 +957,14 @@ const uint8_t *BufferHelper::getMapReadPointer(size_t offset, size_t size) const
 
     // wgpuBufferGetConstMappedRange is used for reads whereas wgpuBufferGetMappedRange is only used
     // for writes.
-    const void *mapPtr = mProcTable->bufferGetConstMappedRange(
-        mBuffer.get(), GetSafeBufferMapOffset(offset), GetSafeBufferMapSize(offset, size));
-    ASSERT(mapPtr);
+    if (!mMappedReadPtr)
+    {
+        mMappedReadPtr = mProcTable->bufferGetConstMappedRange(mBuffer.get(), mMappedState->offset,
+                                                              mMappedState->size);
+    }
+    ASSERT(mMappedReadPtr);
 
-    return AdjustMapPointerForOffset(static_cast<const uint8_t *>(mapPtr), offset);
+    return static_cast<const uint8_t *>(mMappedReadPtr) + (offset - mMappedState->offset);
 }
 
 const std::optional<BufferMapState> &BufferHelper::getMappedState() const

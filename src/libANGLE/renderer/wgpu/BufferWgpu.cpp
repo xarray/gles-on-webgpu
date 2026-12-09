@@ -131,6 +131,18 @@ angle::Result BufferWgpu::setSubData(const gl::Context *context,
         {
             ANGLE_TRY(mBuffer.mapImmediate(contextWgpu, WGPUMapMode_Write, offset, size));
         }
+        else
+        {
+            // The buffer stays mapped between uploads. A later sub-update may fall outside
+            // the range mapped the first time (OSG packs several arrays into one buffer),
+            // and WebGPU only allows non-overlapping getMappedRange() calls, so remap.
+            const webgpu::BufferMapState &mapped = mBuffer.getMappedState().value();
+            if (offset < mapped.offset || offset + size > mapped.offset + mapped.size)
+            {
+                ANGLE_TRY(mBuffer.unmap());
+                ANGLE_TRY(mBuffer.mapImmediate(contextWgpu, WGPUMapMode_Write, offset, size));
+            }
+        }
 
         uint8_t *mappedData = mBuffer.getMapWritePointer(offset, size);
         ANGLE_UNSAFE_TODO(memcpy(mappedData, data, size));

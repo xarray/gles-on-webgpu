@@ -589,11 +589,22 @@ void Format::initialize(const angle::Format &angleFormat)
             break;
 
         case angle::FormatID::BC1_RGB_UNORM_BLOCK:
-            // This format is not implemented in WebGPU.
+            // WebGPU has a single BC1 format, and the BC1 block layout is the
+            // same with or without alpha, so RGB DXT1 textures (as stored in
+            // Sponza.osgb) can use the RGBA variant directly.
+            mIntendedGLFormat         = GL_COMPRESSED_RGB_S3TC_DXT1_EXT;
+            mActualImageFormatID      = angle::FormatID::BC1_RGBA_UNORM_BLOCK;
+            mImageInitializerFunction = nullptr;
+            mIsRenderable             = true;
+
             break;
 
         case angle::FormatID::BC1_RGB_UNORM_SRGB_BLOCK:
-            // This format is not implemented in WebGPU.
+            mIntendedGLFormat         = GL_COMPRESSED_SRGB_S3TC_DXT1_EXT;
+            mActualImageFormatID      = angle::FormatID::BC1_RGBA_UNORM_SRGB_BLOCK;
+            mImageInitializerFunction = nullptr;
+            mIsRenderable             = true;
+
             break;
 
         case angle::FormatID::BC2_RGBA_UNORM_BLOCK:

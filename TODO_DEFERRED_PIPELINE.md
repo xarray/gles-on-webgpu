@@ -17,6 +17,101 @@ limitations that cannot be fixed — those are declared for applications in
 [README.md § Limits to plan for](README.md#limits-to-plan-for) and are no longer
 tracked here.
 
+## Open — found running the demo in a real browser
+
+The offscreen pbuffer path (the only CI path) is clean, but the interactive
+canvas build (`osgverse/wasm/wgpu_pbr_demo`, the `#canvas` window surface) shows
+problems the offscreen run cannot. Reported symptoms: the picture flickers
+constantly, near geometry shows shadow artifacts, and the scene does not look
+like `osgVerse_Viewer`. These need a real browser to reproduce — headless Chrome
+cannot create a canvas swap chain (see [AGENTS.md § 8](AGENTS.md#8-environment-quirks)).
+
+The IBL half of item 4 is now done: the demo loads the baked `barcelona.ibl.rseq`
+from `assets/skyboxes` instead of generating the IBL at run time. What is left,
+in the order it should be tackled, is item 1 (flicker), item 3 (close-up shadow
+precision) and the remaining bullet points of item 4. Item 2 needs no action.
+
+### 1. Flicker — `Destroyed texture used in a submit` (every frame)
+
+Every frame logs
+
+```
+ERR: DisplayWgpu.cpp (operator()): Error: 2 - message: Destroyed texture
+  [Texture (unlabeled 800x600 px, TextureFormat::BGRA8Unorm)] used in a submit.
+  - While calling [Queue].Submit([[CommandBuffer]])
+```
+
+`800x600 BGRA8Unorm` is the canvas swap-chain texture, so a command buffer
+submitted in a frame still references a canvas texture the browser handed out for
+an earlier frame (the browser invalidates it when the frame's JavaScript task
+ends). The Emscripten build re-acquires it once per frame via
+`WindowSurfaceWgpu::acquireTextureForFrame()`, called from `FramebufferWgpu`
+(clear / draw / `syncState` / `flushDeferredClears`) and reset at the end of
+`swapImpl` — all of that lives in the `GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm"`
+patches at the bottom of [cmake/angle.cmake](cmake/angle.cmake). Some submit
+escapes that window. Candidates to check, in order:
+
+* `mFrameTextureAcquired` is only cleared in `swapImpl`. A frame that flushes
+  more than once (a `glFlush` or FBO boundary between the surface pass and the
+  swap, or more than one `eglSwapBuffers` per `osgViewer::frame()`), or a frame
+  that never reaches `swapImpl`, leaves the flag set so the next frame reuses a
+  dead view. Instrument the acquire/reset and the `ContextWgpu::flush` submit
+  sites and count them per frame.
+* `mColorAttachment.renderTarget` keeps the previous frame's texture view between
+  frames, so any command that opens the default framebuffer *before*
+  `AcquireSurfaceTextureForFrame` runs records the stale view. The current guards
+  only cover the clear / draw / sync paths that were found earlier.
+* Asyncify may split the frame's JavaScript task (shader compilation, a wait), and
+  the browser invalidates the canvas texture at the end of the task — the same
+  reason `initializeImpl()` had to stop taking a texture (see the patch comment).
+
+A fix has to be verified in a browser: a short log of `acquire → submit → reset`
+per frame should show exactly one acquire between two resets once it is right.
+
+### 2. Main light — checked, it is present (no action)
+
+An earlier look at `webgpu_pbr.cpp` alone suggested the demo configured no light;
+that is wrong. `StandardPipelineViewer::realize()` (PipelineStandard.cpp) calls
+`setMainLight(osg::Vec3(1.5, 1.5, 1.2), osg::Vec3(0.02, 0.1, -1.0))` right after
+`initialize()`, which adds the `LightDrawable` to `_lightGeode` (a child of
+`_root`) and calls `LightModule::setMainLight(light0, "Shadow")`. The demo uses
+that same viewer, so it has the same directional light as `osgVerse_Viewer` and
+the shadow direction is *not* the module default. The one thing still worth
+confirming while debugging: `_lightGeode` is added to `_root` without a
+`Pipeline::setPipelineMask()`, unlike the scene root — log `LightModule::
+getLightNumber()` (or the first column of the parameter table) to be sure the
+drawable is culled into `LightGlobalManager` and actually reaches the table.
+
+### 3. Close-up shadow precision
+
+The shadow depth lives in an `RGBA16F` **colour** channel (~10-bit mantissa)
+rather than a depth texture, and the PCF bias / `ShadowPoissonRadius` / cascade
+texel sizing come from the desktop GL path, so close-range acne or banding may
+still need a WebGPU-specific bias. Also confirm the monomorphized
+`getShadowValue_PossionPCF` really received the caller's `sampler2D` and
+`RandomTexture`, not a stale global (see the `MonomorphizeUnsupportedFunctions`
+notes in [AGENTS.md § 6](AGENTS.md#6-wgsl-translator-notes)).
+
+### 4. Lighting / IBL — the `.ibl.rseq` load is fixed, the rest remains
+
+The demo used to pass an empty sky name, so `StandardPipelineParameters` could
+not find a `.ibl.rseq` and generated the IBL at run time from the stand-in sky
+gradient (`Error reading file .ibl.rseq: file not handled`). It now passes
+`SKYBOX_DIR + "barcelona.hdr"`, preloads `assets/skyboxes/barcelona.hdr` and its
+`barcelona.ibl.rseq`, and links the `hdr` and `verse_image` readers, so the
+desktop viewer's baked BRDF LUT, prefiltered environment and irradiance are used
+and the run-once Prefilter / IrrConvolution stages are gone. The remaining
+differences from the desktop viewer:
+
+* `GL_MAX_TEXTURE_BUFFER_SIZE = 0` makes the light module fall back to the
+  `Texture2D` light table and disables light clustering, so a scene with many
+  lights will look and perform differently.
+* `[Utilities] Get screen size 0 x 0` is logged before the canvas is realized;
+  check nothing downstream (SSAO/SSGI kernel scale, cluster grid) latches that
+  value instead of the real viewport.
+* `error: Error reading file : file not handled` (empty name) is printed right
+  after the sky is loaded; find which loader is asked for an empty file.
+
 ## Done — keep the tests passing
 
 | Item | How it works now | Test |

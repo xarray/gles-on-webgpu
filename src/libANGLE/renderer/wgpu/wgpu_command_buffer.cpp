@@ -29,13 +29,19 @@ CommandID CurrentCommandID(const uint8_t *commandData)
 }
 
 // Get the command struct from the current command data and increment the command data to the next
-// command
+// command. Every command is stored as an ID byte followed by its struct, and the struct is padded
+// to an 8-byte boundary: the WebGPU JS bindings read arrays and struct members out of the wasm
+// heap as HEAPU32/HEAPF32 at `pointer >> 2`, which floors an unaligned pointer to a 4-byte
+// boundary. An unaligned SetBindGroupCommand, for example, made the browser read the dynamic
+// offsets two bytes off and reject draws with "Dynamic Offset[0] (...) is out of bounds".
+constexpr size_t kCommandHeaderSize = 8;
+
 template <CommandID Command, typename CommandType = CommandTypeHelper<Command>::CommandType>
 const CommandType &GetCommandAndIterate(const uint8_t **commandData)
 {
-    constexpr size_t commandAndIdSize = sizeof(CommandID) + sizeof(CommandType);
+    constexpr size_t commandAndIdSize = kCommandHeaderSize + sizeof(CommandType);
     const CommandType *command =
-        reinterpret_cast<const CommandType *>(ANGLE_UNSAFE_TODO(*commandData + sizeof(CommandID)));
+        reinterpret_cast<const CommandType *>(ANGLE_UNSAFE_TODO(*commandData + kCommandHeaderSize));
     ANGLE_UNSAFE_TODO(*commandData += commandAndIdSize);
     return *command;
 }
@@ -145,6 +151,7 @@ void CommandBuffer::setBindGroup(uint32_t groupIndex,
 {
     ASSERT(dynamicOffsetCount <= SetBindGroupCommand::kMaxDynamicOffsets);
     ASSERT(dynamicOffsetCount == 0 || dynamicOffsets != nullptr);
+
 
     SetBindGroupCommand *setBindGroupCommand = initCommand<CommandID::SetBindGroup>();
     setBindGroupCommand->groupIndex          = groupIndex;

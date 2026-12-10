@@ -39,6 +39,10 @@ enum class UnsupportedFunctionArgs
     AtomicCounter                = 2,
     Image                        = 3,
     PixelLocalStorage            = 4,
+    // WGSL has no combined sampler type: a sampler2D parameter would have to become a
+    // texture/sampler pair, which the WGSL translator cannot split at a call site yet.  Removing
+    // the parameter and substituting the caller's global sampler keeps the call sites valid.
+    Sampler = 5,
 
     InvalidEnum = 6,
     EnumCount   = 6,

@@ -283,7 +283,7 @@ class CommandBuffer
 
         size_t mCurrentPosition = 0;
 
-        static constexpr size_t kCommandIDSize = sizeof(CommandID);
+        static constexpr size_t kCommandIDSize = 8;  // see kCommandHeaderSize in the .cpp
         static constexpr size_t kCommandBlockInitialRemainingSize =
             kCommandBlockDataSize - kCommandIDSize;  // Leave room for one command ID at the end to
                                                      // signify the end of the list
@@ -343,7 +343,9 @@ class CommandBuffer
     template <CommandID Command, typename CommandType = CommandTypeHelper<Command>::CommandType>
     CommandType *initCommand()
     {
-        constexpr size_t allocationSize = sizeof(CommandID) + sizeof(CommandType);
+        // Keep the command struct 8-byte aligned (see kCommandHeaderSize in the .cpp).
+        constexpr size_t kHeaderSize      = 8;
+        constexpr size_t allocationSize   = kHeaderSize + sizeof(CommandType);
         ensureCommandSpace(allocationSize);
         CommandBlock *commandBlock = mCommandBlocks[mState.currentCommandBlock].get();
 
@@ -354,7 +356,7 @@ class CommandBuffer
         *id           = Command;
 
         CommandType *commandStruct = reinterpret_cast<CommandType *>(
-            ANGLE_UNSAFE_TODO(idAndCommandStorage + sizeof(CommandID)));
+            ANGLE_UNSAFE_TODO(idAndCommandStorage + kHeaderSize));
 
         mState.commandCount++;
 

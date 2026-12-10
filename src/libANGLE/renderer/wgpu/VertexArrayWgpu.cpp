@@ -216,6 +216,19 @@ angle::Result VertexArrayWgpu::syncClientArrays(
 
     if (!clientAttributesToSync.any() && indexDataNeedsStreaming == IndexDataNeedsStreaming::None)
     {
+        // Nothing to stream.  Still point the index buffer binding at the element array buffer
+        // (or at the streaming buffer when the vertex array has none), because a previous draw
+        // may have left streamed indices bound.
+        webgpu::BufferHelper *indexBuffer = &mStreamingIndexBuffer;
+        if (gl::Buffer *elementArrayBuffer = getElementArrayBuffer())
+        {
+            indexBuffer = &webgpu::GetImpl(elementArrayBuffer)->getBuffer();
+        }
+        if (mCurrentIndexBuffer != indexBuffer)
+        {
+            mCurrentIndexBuffer = indexBuffer;
+            webgpu::GetImpl(context)->invalidateIndexBuffer();
+        }
         return angle::Result::Continue;
     }
 
@@ -223,7 +236,11 @@ angle::Result VertexArrayWgpu::syncClientArrays(
     ContextWgpu *contextWgpu       = webgpu::GetImpl(context);
     webgpu::DeviceHandle device    = webgpu::GetDevice(context);
     const uint8_t *srcIndexData    = static_cast<const uint8_t *>(indices);
-    if (elementArrayBuffer)
+    // Only the emulated line loop has to look at the index values while setting up the draw.
+    // Every other streaming path copies the indices on the GPU instead, so the element array
+    // buffer must not be mapped here: a buffer bound as an element array usually only has
+    // Index/Copy usage and mapping it for read would be a validation error.
+    if (elementArrayBuffer && mode == gl::PrimitiveMode::LineLoop && primitiveRestartEnabled)
     {
         BufferWgpu *elementArrayBufferWgpu = GetImplAs<BufferWgpu>(elementArrayBuffer);
         size_t sourceOffset =
@@ -309,6 +326,13 @@ angle::Result VertexArrayWgpu::syncClientArrays(
         ANGLE_TRY(ensureBufferCreated(context, mStreamingIndexBuffer, destIndexBufferSize, 0,
                                       WGPUBufferUsage_CopyDst | WGPUBufferUsage_Index,
                                       BufferType::IndexBuffer));
+        // The draw reads the streamed indices, not the element array buffer (which may have
+        // supplied the source data).
+        if (mCurrentIndexBuffer != &mStreamingIndexBuffer)
+        {
+            mCurrentIndexBuffer = &mStreamingIndexBuffer;
+            contextWgpu->invalidateIndexBuffer();
+        }
         switch (indexDataNeedsStreaming)
         {
             case IndexDataNeedsStreaming::LineLoopStreaming:
@@ -529,6 +553,15 @@ IndexDataNeedsStreaming VertexArrayWgpu::determineIndexDataNeedsStreaming(
         *destDrawElementsTypeOrInvalidOut =
             calculateDrawElementsType(sourceDrawElementsTypeOrInvalid, count);
         return IndexDataNeedsStreaming::TriangleFanStreaming;
+    }
+    else if (sourceDrawElementsTypeOrInvalid == gl::DrawElementsType::UnsignedByte)
+    {
+        // WebGPU has no 8-bit index format, so 8-bit indices have to be widened to 16-bit even
+        // when the vertex array supplies them from an element array buffer.  Binding the raw
+        // buffer as Uint16 would make the draw read past its end
+        // ("Index range ... does not fit in index buffer size").
+        *destDrawElementsTypeOrInvalidOut = gl::DrawElementsType::UnsignedShort;
+        return IndexDataNeedsStreaming::NonEmulatedStreaming;
     }
     else if (sourceDrawElementsTypeOrInvalid != gl::DrawElementsType::InvalidEnum &&
              !getElementArrayBuffer())

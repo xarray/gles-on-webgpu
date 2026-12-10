@@ -184,6 +184,8 @@ display with a pbuffer, renders, and reads the result back.
 * `uniform_arena` — two programs of different uniform block sizes interleaved
   over three frames, which pins down the shared uniform arena and its dynamic
   offsets.
+* `default_attribute` — a shader input the vertex array does not enable, fed
+  from the current generic value (float and integer), changed between draws.
 * `deferred_offscreen` — the offscreen deferred example below, run as a
   regression test.
 
@@ -314,6 +316,11 @@ onto this backend has to account for them:
   and compare in the shader, as osgVerse does.
 * **No anisotropic filtering.** `GL_EXT_texture_filter_anisotropic` is not
   advertised, so `GL_TEXTURE_MAX_ANISOTROPY_EXT` is an `INVALID_ENUM`.
+* **No buffer textures and no unfilterable float sampling.** WGSL cannot express
+  `samplerBuffer`, so a texture buffer object cannot be read from a shader
+  (upload such tables as a `sampler2D` instead). `rgba32float` is not filterable
+  either, so a `sampler2D` binding to one is rejected by WebGPU validation;
+  generated data textures should be RGBA16F.
 * **`glBlitFramebuffer` for depth/stencil only with identical size and format.**
   Use `glReadPixels(GL_DEPTH_COMPONENT)` — supported — for shadow and debug
   views.

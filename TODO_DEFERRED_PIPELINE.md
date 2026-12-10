@@ -32,6 +32,9 @@ tracked here.
 | P1 `glBlitFramebuffer` with different sizes/formats | direct texture copy when formats, sizes and flips match, otherwise a shader pass | `blit` |
 | P1 `glGetShaderInfoLog` | Tint/WGSL diagnostics forwarded through `CreateWGPUShaderModuleTask::getResult()` | — |
 | P2 default uniform churn | per-stage uniform blocks are bump-allocated into one per-context arena buffer and bound with dynamic offsets; a program's bind group is created once instead of once per uniform change | `uniform_arena`, `uniform_array` |
+| P2 `sampler2D` as a function parameter | WGSL has no combined sampler type, so `MonomorphizeUnsupportedFunctions` now also specializes functions with sampler parameters and substitutes the caller's global sampler; calls whose sampler argument is still a parameter of the calling function are deferred to the next pass, otherwise the original definition would be dropped while deep-copied bodies still referenced it | — (needed by osgVerse's shadow shaders) |
+| P1 8-bit index buffers | WebGPU has no `uint8` index format, so `DrawElementsUByte` is widened to 16-bit even when an element array buffer supplies the indices (`osg::createTexturedQuadGeometry` uses it), and the index buffer binding follows the streaming buffer | — (needed by osgVerse's full-screen passes) |
+| P4 default (disabled) vertex attributes | a location the shader reads but the vertex array does not enable becomes a WebGPU constant attribute (`arrayStride` 0) carrying GL's current generic value, uploaded per draw into a second arena; the pipeline slot format follows the value's component type | `default_attribute` |
 
 Regression context from earlier work (no action needed): compressed-texture mip
 copies aligned to 4x4 blocks, `glDepthMask` reaching `depthWriteEnabled`,
@@ -83,7 +86,6 @@ and versioned builtin symbols.
 * `GL_CONSTANT_ALPHA` / `GL_ONE_MINUS_CONSTANT_ALPHA` blend factors.
 * `RenderbufferWgpu::initializeContents()`.
 * `glCopyTexImage*` self-copy (source == destination).
-* Default (disabled) vertex attributes.
 * Indirect draws and `glMultiDraw*`.
 
 ## Not planned — declared in README / CAPABILITIES.md instead

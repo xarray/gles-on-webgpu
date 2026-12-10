@@ -814,10 +814,8 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
                            // zero if there is a tie. This always rounds to the even number.
         case TOperator::EOpRoundEven:
             return {"round"};
-        // TODO(anglebug.com/42267100):
-        // https://github.com/gpuweb/gpuweb/discussions/2204#:~:text=clamp(vec2%3Cf32%3E%2C%20f32%2C%20f32)%20works%20in%20GLSL%20but%20not%20WGSL%3B%20etc.
-        // Need to expand clamp(vec<f32>, low : f32, high : f32) ->
-        // clamp(vec<f32>, vec<f32>(low), vec<f32>(high))
+        // WGSL does not accept the GLSL "scalar bound" form clamp(vec<f32>, low : f32, high : f32);
+        // visitAggregate() broadcasts such scalar arguments to the shape of the result.
         case TOperator::EOpClamp:
             return {"clamp"};
         case TOperator::EOpSaturate:
@@ -2143,10 +2141,75 @@ bool OutputWGSLTraverser::visitAggregate(Visit, TIntermAggregate *aggregateNode)
                         ASSERT(!opInfo.wgslWrapperFn.has_value());
                         return false;
                     }
+                    // WGSL requires every argument of these builtins to have the same type as the
+                    // result, while GLSL also has the "scalar bound" forms, e.g.
+                    // clamp(vec3, 0.0, 1.0), step(0.5, vec3), smoothstep(0.0, 1.0, vec3). Broadcast
+                    // such scalars to the shape of the result.
+                    size_t scalarArgBegin = 0, scalarArgEnd = 0;
+                    bool broadcastScalarArgs = false;
+                    if (retType.isVector())
+                    {
+                        switch (op)
+                        {
+                            case TOperator::EOpClamp:
+                                scalarArgBegin = 1;
+                                scalarArgEnd   = 2;
+                                broadcastScalarArgs = true;
+                                break;
+                            case TOperator::EOpMin:
+                            case TOperator::EOpMax:
+                                scalarArgBegin = 0;
+                                scalarArgEnd   = args.size() - 1;
+                                broadcastScalarArgs = true;
+                                break;
+                            case TOperator::EOpStep:
+                                scalarArgBegin = 0;
+                                scalarArgEnd   = 0;
+                                broadcastScalarArgs = true;
+                                break;
+                            case TOperator::EOpSmoothstep:
+                                scalarArgBegin = 0;
+                                scalarArgEnd   = 1;
+                                broadcastScalarArgs = true;
+                                break;
+                            default:
+                                break;
+                        }
+                    }
+
                     // If the operator is not symbolic then it is a builtin that uses function call
                     // syntax: builtin(arg1, arg2, ..);
                     mSink << (opInfo.opName == nullptr ? "TODO_Operator" : opInfo.opName);
-                    emitArgList();
+                    if (broadcastScalarArgs)
+                    {
+                        mSink << "(";
+                        for (size_t i = 0; i < args.size(); i++)
+                        {
+                            if (i > 0)
+                            {
+                                mSink << ", ";
+                            }
+                            TIntermTyped *argTyped = args[i]->getAsTyped();
+                            const bool broadcast =
+                                argTyped && i >= scalarArgBegin && i <= scalarArgEnd &&
+                                argTyped->getType().getNominalSize() != retType.getNominalSize();
+                            if (broadcast)
+                            {
+                                emitType(retType);
+                                mSink << "(";
+                            }
+                            args[i]->traverse(this);
+                            if (broadcast)
+                            {
+                                mSink << ")";
+                            }
+                        }
+                        mSink << ")";
+                    }
+                    else
+                    {
+                        emitArgList();
+                    }
                 }
 
                 if (opInfo.wgslWrapperFn)
@@ -2785,7 +2848,8 @@ bool TranslatorWGSL::preTranslateTreeModifications(TIntermBlock *root,
         UnsupportedFunctionArgsBitSet args{UnsupportedFunctionArgs::StructContainingSamplers,
                                            UnsupportedFunctionArgs::ArrayOfArrayOfSamplerOrImage,
                                            UnsupportedFunctionArgs::AtomicCounter,
-                                           UnsupportedFunctionArgs::Image};
+                                           UnsupportedFunctionArgs::Image,
+                                           UnsupportedFunctionArgs::Sampler};
         if (!MonomorphizeUnsupportedFunctions(this, root, &getSymbolTable(), args))
         {
             return false;

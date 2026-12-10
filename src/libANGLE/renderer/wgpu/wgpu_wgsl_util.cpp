@@ -234,6 +234,7 @@ std::string WgslAssignLocationsAndSamplerBindings(const gl::ProgramExecutable &e
     // The WGPU backend will read the same metadata and lay out its bind groups in the same
     // alternating fashion.
     angle::HashMap<std::string, size_t> extractedSamplerIndices;
+    const std::vector<std::string> &uniformNames = executable.getUniformNames();
     for (uint32_t textureIndex = 0; textureIndex < samplerBindings.size(); ++textureIndex)
     {
         if (samplerBindings[textureIndex].textureUnitsCount != 1)
@@ -244,7 +245,13 @@ std::string WgslAssignLocationsAndSamplerBindings(const gl::ProgramExecutable &e
         }
         // Get the name of the sampler variable from the uniform metadata.
         uint32_t uniformIndex          = executable.getUniformIndexFromSamplerIndex(textureIndex);
-        const std::string &uniformName = executable.getUniformNames()[uniformIndex];
+        if (uniformIndex >= uniformNames.size())
+        {
+            // The sampler is not part of the linked uniform list; its declaration is removed
+            // (as unused) by WgslReplaceMarkers, so it needs no binding.
+            continue;
+        }
+        const std::string &uniformName = uniformNames[uniformIndex];
         std::string mappedSamplerName = GetMappedSamplerName(uniformName, &extractedSamplerIndices);
 
         varNameToLocation[std::string(sh::kAngleSamplerPrefix) + mappedSamplerName] =

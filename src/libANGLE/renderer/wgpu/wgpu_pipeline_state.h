@@ -151,6 +151,11 @@ class RenderPipelineDesc final
     bool setBlendEquations(size_t colorIndex, WGPUBlendOperation rgb, WGPUBlendOperation alpha);
 
     bool setVertexAttribute(size_t attribIndex, PackedVertexAttribute &newAttrib);
+    // The GL attribute locations the current program reads, and the component types of the
+    // current generic vertex attribute values. A location the program reads but the vertex array
+    // does not enable becomes a constant vertex attribute (arrayStride 0), whose format comes
+    // from the value's component type; both are part of the pipeline cache key.
+    void setActiveAttributes(uint32_t activeAttributes, uint32_t currentValueTypes);
     bool setColorAttachmentFormat(size_t colorIndex, WGPUTextureFormat format);
     bool setDepthStencilAttachmentFormat(WGPUTextureFormat format);
     bool setDepthFunc(WGPUCompareFunction compareFunc);
@@ -176,6 +181,10 @@ class RenderPipelineDesc final
 
   private:
     std::array<PackedVertexAttribute, gl::MAX_VERTEX_ATTRIBS> mVertexAttributes;
+    // Program input locations and the current-value component types they fall back to; both are
+    // set by ContextWgpu::handleDirtyRenderPipelineDesc before the pipeline is looked up.
+    uint32_t mActiveAttributes  = 0;
+    uint32_t mCurrentValueTypes = 0;
     std::array<PackedColorTargetState, gl::IMPLEMENTATION_MAX_DRAW_BUFFERS> mColorTargetStates;
     PackedDepthStencilState mDepthStencilState;
     PackedPrimitiveState mPrimitiveState;

@@ -15,6 +15,7 @@
 #include <memory>
 
 #include "image_util/loadimage.h"
+#include "libANGLE/VertexAttribute.h"
 #include "libANGLE/renderer/ContextImpl.h"
 #include "libANGLE/renderer/wgpu/DisplayWgpu.h"
 #include "libANGLE/renderer/wgpu/UtilsWgpu.h"
@@ -361,6 +362,16 @@ class ContextWgpu : public ContextImpl
     // the GL uniforms did not change.
     uint32_t getDefaultUniformUploadEpoch() const { return mDefaultUniformUploadEpoch; }
 
+    // A shader may read an attribute the vertex array does not enable; GL then supplies the
+    // current generic value (glVertexAttrib4f and friends).  WebGPU has no constant vertex
+    // attributes, but an arrayStride of 0 reads one element for every vertex, so such values are
+    // copied into this arena and bound at a per-draw offset.  Like the uniform arena, it is only
+    // recycled after a submit.
+    angle::Result uploadDefaultVertexAttribute(
+        const gl::VertexAttribCurrentValueData &value,
+        uint32_t *offsetOut);
+    webgpu::BufferHandle getDefaultVertexAttributeArenaHandle() const;
+
   private:
     // Dirty bits.
     enum DirtyBitType : size_t
@@ -471,6 +482,11 @@ class ContextWgpu : public ContextImpl
     size_t mDefaultUniformArenaOffset       = 0;
     uint32_t mDefaultUniformBufferEpoch     = 0;
     uint32_t mDefaultUniformUploadEpoch     = 0;
+
+    // See uploadDefaultVertexAttribute().  Constant attributes are 16 bytes (one *32x4) each.
+    std::unique_ptr<webgpu::BufferHelper> mDefaultVertexAttributeArena;
+    size_t mDefaultVertexAttributeArenaSize   = 0;
+    size_t mDefaultVertexAttributeArenaOffset = 0;
 
     webgpu::UtilsWgpu mUtils;
 };

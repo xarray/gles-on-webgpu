@@ -351,6 +351,16 @@ class MonomorphizeTraverser final : public TIntermTraverser
             }
         }
 
+        if (mUnsupportedFunctionArgs[UnsupportedFunctionArgs::Sampler])
+        {
+            // WGSL cannot declare a combined sampler as a function parameter; see the enum.  The
+            // argument is a global sampler uniform here (GetBaseUniform checked the qualifier).
+            if (type.isSampler())
+            {
+                return true;
+            }
+        }
+
         if (mUnsupportedFunctionArgs[UnsupportedFunctionArgs::PixelLocalStorage])
         {
             if (type.isPixelLocal())
@@ -391,6 +401,38 @@ class MonomorphizeTraverser final : public TIntermTraverser
         {
             *isOriginalUsedOut = true;
             return nullptr;
+        }
+
+        // A function is only monomorphizable at this call site once every sampler parameter gets
+        // a global sampler substituted.  Otherwise the substitute function would still declare an
+        // (unsupported) sampler parameter, and the original definition would be dropped while
+        // deep-copied bodies that were made earlier in the same pass (see below) still call it;
+        // the next pass would then find a call to a function with no definition and crash.
+        // This happens when the argument is itself a sampler parameter of the calling function,
+        // so the call is deferred to the next iteration, after the caller has been monomorphized.
+        if (mUnsupportedFunctionArgs[UnsupportedFunctionArgs::Sampler])
+        {
+            for (size_t paramIndex = 0; paramIndex < function->getParamCount(); ++paramIndex)
+            {
+                if (!function->getParam(paramIndex)->getType().isSampler())
+                {
+                    continue;
+                }
+                bool isReplaced = false;
+                for (const Argument &replacedArg : replacedArguments)
+                {
+                    if (replacedArg.argumentIndex == paramIndex)
+                    {
+                        isReplaced = true;
+                        break;
+                    }
+                }
+                if (!isReplaced)
+                {
+                    *isOriginalUsedOut = true;
+                    return nullptr;
+                }
+            }
         }
 
         mAnyMonomorphized = true;

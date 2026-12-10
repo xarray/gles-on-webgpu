@@ -362,7 +362,19 @@ angle::Result ImageHelper::stageTextureUpload(ContextWgpu *contextWgpu,
     WGPUBufferUsage usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
     ANGLE_TRY(
         bufferHelper.initBuffer(mProcTable, device, allocationSize, usage, MapAtCreation::Yes));
-    LoadImageFunctionInfo loadFunctionInfo = webgpuFormat.getTextureLoadFunction(type);
+    LoadImageFunctionInfo loadFunctionInfo;
+    // A Format built from a GL format that WebGPU cannot represent has no load-function table at
+    // all (or none for this (format, type) pair), and calling into it would jump through a null
+    // function pointer.  Skipping the upload leaves the texture in its initialised (zero) state.
+    if (!webgpuFormat.valid())
+    {
+        return angle::Result::Continue;
+    }
+    loadFunctionInfo = webgpuFormat.getTextureLoadFunction(type);
+    if (loadFunctionInfo.loadFunction == nullptr)
+    {
+        return angle::Result::Continue;
+    }
     uint8_t *data                          = bufferHelper.getMapWritePointer(0, allocationSize);
     loadFunctionInfo.loadFunction(contextWgpu->getImageLoadContext(), glExtents.width,
                                   glExtents.height, glExtents.depth, pixels, inputRowPitch,

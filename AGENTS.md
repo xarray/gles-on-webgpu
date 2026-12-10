@@ -27,7 +27,8 @@ ctest --test-dir out --output-on-failure
 
 Current tests (`ctest -N`): `wgsl_translation`, `offscreen_clear`,
 `textured_quad`, `mrt_gbuffer`, `depth_sample`, `shadow_depth_only`,
-`uniform_array`, `mipmap_sampler`, `blit`, `deferred_offscreen`.
+`uniform_array`, `mipmap_sampler`, `blit`, `uniform_arena`, `default_attribute`,
+`deferred_offscreen`.
 
 ## 2. `patched_sources`: the most common "my change did nothing"
 
@@ -170,6 +171,22 @@ assuming GL semantics.
   (`RenderbufferWgpu::setStorageMultisample`), so they are readable too. Only a
   depth *texture* attachment ever gets a sampling mirror; a depth renderbuffer
   never does.
+* **There is no 8-bit index format**, so a `GL_UNSIGNED_BYTE` element array is
+  widened to 16-bit even when an element array buffer supplies it
+  (`VertexArrayWgpu::determineIndexDataNeedsStreaming` returns
+  `NonEmulatedStreaming`). `osg::createTexturedQuadGeometry` draws with
+  `DrawElementsUByte`, so every full-screen pass depends on this. The element
+  array buffer must also not be mapped for reading on this path: an EBO has no
+  `BufferUsage::MapRead`.
+* **`rgba32float` is not filterable**, and a sampler2D binding declares
+  `sampleType: "float"` (filterable). Binding an RGBA32F texture with a
+  `TextureSampleType::Float` layout entry fails with
+  `"None of the supported sample types (UnfilterableFloat) ... match the expected
+  sample types (Float)"`. Generated data textures (noise, Poisson, light table)
+  therefore use RGBA16F where the values allow it.
+* There are **no buffer textures** (`samplerBuffer`); WGSL cannot express them.
+  Applications must upload such tables through a `sampler2D` instead
+  (`osgVerse::g_disableTextureBuffer`).
 
 ## 6. WGSL translator notes
 
@@ -188,6 +205,24 @@ assuming GL semantics.
 * `glGetShaderInfoLog` / `glGetProgramInfoLog` are filled from the Tint/Dawn
   message by `CreateWGPUShaderModuleTask::getResult()`; a WGSL error message is
   the fastest way to see what the translator emitted wrongly.
+* **WGSL has no combined sampler type**, so a `sampler2D` function parameter has
+  to be specialized away: `MonomorphizeUnsupportedFunctions` treats sampler
+  parameters as unsupported arguments and replaces them with the caller's global
+  sampler. Two rules keep that sound:
+  - A call is only specialized when *every* sampler parameter of the callee is
+    replaced by a global. If one argument is still a sampler parameter of the
+    calling function, the call is deferred to the next pass; specializing it
+    early would drop the original definition while the deep-copied bodies made
+    in the same pass still call it, and the next pass then dereferences a
+    function definition that is no longer in the tree (wasm `memory access out
+    of bounds` inside `MonomorphizeTraverser::visitAggregate`).
+  - The generated function name is derived from the function's unique id, which
+    is why the WGSL contains names such as `scfd`.
+* GLSL's scalar-bound forms (`clamp(vec3, 0.0, 1.0)`, `step(0.5, vec3)`,
+  `smoothstep(0.0, 1.0, vec3)`, `min`/`max` with a float) must broadcast the
+  scalar to the result's shape; `visitAggregate` wraps those arguments in the
+  result type constructor, e.g.
+  `clamp(v, vec3<f32>(0.0), vec3<f32>(1.0))`.
 * `wgsl_translation` runs without a GPU, so put translator-only regressions
   there; anything that needs a device belongs in an EGL-pbuffer test.
 
@@ -267,9 +302,10 @@ rebuilds world positions). It renders into an EGL pbuffer and writes a PPM.
 
 Done and covered by tests: half-float/MRT G-Buffers (P0-2, P0-3), depth sampling
 through the mirror (P0-1), depth-only passes and depth readback (P0-4), default
-block uniform arrays, mipmap `textureLod`, shader info logs, and scaled /
-cross-format `glBlitFramebuffer` (P1). The per-item table is in
-[TODO_DEFERRED_PIPELINE.md](TODO_DEFERRED_PIPELINE.md).
+block uniform arrays, mipmap `textureLod`, shader info logs, scaled /
+cross-format `glBlitFramebuffer` (P1), 8-bit index widening, sampler parameters
+in shader functions, and default (disabled) vertex attributes. The per-item
+table is in [TODO_DEFERRED_PIPELINE.md](TODO_DEFERRED_PIPELINE.md).
 
 Still open, and where it is tracked:
 
@@ -281,7 +317,7 @@ Still open, and where it is tracked:
   samplers; see the TODO.
 * **P4 small GLES gaps** — `GL_TRIANGLE_FAN`, `GL_FRONT_AND_BACK` culling,
   `GL_CONSTANT_ALPHA`, `RenderbufferWgpu::initializeContents`, `glCopyTexImage`
-  self-copy, default vertex attributes, indirect/multi-draw; see the TODO.
+  self-copy, indirect/multi-draw; see the TODO.
 * **Not planned at all** — MSAA, depth/stencil blits with a different size or
   format, the mirror's 16-bit precision, anisotropy, incomplete textures. These
   are WebGPU limits and are declared for applications in

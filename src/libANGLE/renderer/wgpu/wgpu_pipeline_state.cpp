@@ -209,6 +209,13 @@ bool RenderPipelineDesc::setVertexAttribute(size_t attribIndex, PackedVertexAttr
     return true;
 }
 
+void RenderPipelineDesc::setActiveAttributes(uint32_t activeAttributes,
+                                             uint32_t currentValueTypes)
+{
+    mActiveAttributes   = activeAttributes;
+    mCurrentValueTypes  = currentValueTypes;
+}
+
 bool RenderPipelineDesc::setColorAttachmentFormat(size_t colorIndex, WGPUTextureFormat format)
 {
     if (mColorTargetStates[colorIndex].format == static_cast<uint8_t>(format))
@@ -364,26 +371,58 @@ angle::Result RenderPipelineDesc::createPipeline(ContextWgpu *context,
     size_t attribCount = 0;
     gl::AttribArray<WGPUVertexBufferLayout> vertexBuffers;
     gl::AttribArray<WGPUVertexAttribute> vertexAttribs;
+    const gl::ComponentTypeMask currentValueTypes(mCurrentValueTypes);
 
-    for (PackedVertexAttribute packedAttrib : mVertexAttributes)
+    // Each declared attribute gets its own vertex buffer layout, and its WebGPU slot is its rank
+    // in this walk. ContextWgpu::handleDirtyVertexBuffers binds the buffers in the same order.
+    // Besides the enabled attributes, declare every location the shader reads: a disabled one is
+    // a constant attribute with arrayStride 0, which WebGPU reads as the same element for every
+    // vertex (GL supplies the current generic value there). Without the layout entry WebGPU
+    // rejects the pipeline with "Vertex attribute slot N ... is not present in the VertexState".
+    for (size_t attribIndex = 0; attribIndex < gl::MAX_VERTEX_ATTRIBS; ++attribIndex)
     {
-        if (!packedAttrib.enabled)
+        const PackedVertexAttribute &packedAttrib = mVertexAttributes[attribIndex];
+        const bool active = (mActiveAttributes >> attribIndex) & 1u;
+        if (!packedAttrib.enabled && !active)
         {
             continue;
         }
 
         WGPUVertexAttribute &newAttribute   = vertexAttribs[attribCount];
         newAttribute                        = WGPU_VERTEX_ATTRIBUTE_INIT;
-        newAttribute.format                 = static_cast<WGPUVertexFormat>(packedAttrib.format);
-        newAttribute.offset                 = packedAttrib.offset;
-        newAttribute.shaderLocation         = packedAttrib.shaderLocation;
 
         WGPUVertexBufferLayout &newBufferLayout   = vertexBuffers[attribCount];
         newBufferLayout                           = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
-        newBufferLayout.arrayStride               = packedAttrib.stride;
-        newBufferLayout.stepMode                  = WGPUVertexStepMode_Undefined;
-        newBufferLayout.attributeCount            = 1;
-        newBufferLayout.attributes                = &newAttribute;
+
+        if (packedAttrib.enabled)
+        {
+            newAttribute.format         = static_cast<WGPUVertexFormat>(packedAttrib.format);
+            newAttribute.offset         = packedAttrib.offset;
+            newAttribute.shaderLocation = packedAttrib.shaderLocation;
+            newBufferLayout.arrayStride = packedAttrib.stride;
+        }
+        else
+        {
+            switch (gl::GetComponentTypeMask(currentValueTypes, attribIndex))
+            {
+                case gl::ComponentType::Int:
+                    newAttribute.format = WGPUVertexFormat_Sint32x4;
+                    break;
+                case gl::ComponentType::UnsignedInt:
+                    newAttribute.format = WGPUVertexFormat_Uint32x4;
+                    break;
+                default:
+                    newAttribute.format = WGPUVertexFormat_Float32x4;
+                    break;
+            }
+            newAttribute.offset         = 0;
+            newAttribute.shaderLocation = static_cast<uint32_t>(attribIndex);
+            newBufferLayout.arrayStride = 0;
+        }
+
+        newBufferLayout.stepMode       = WGPUVertexStepMode_Undefined;
+        newBufferLayout.attributeCount = 1;
+        newBufferLayout.attributes     = &newAttribute;
 
         attribCount++;
     }

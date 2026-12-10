@@ -164,6 +164,7 @@ angle::Result ContextWgpu::flush(webgpu::RenderPassClosureReason closureReason)
         // their blocks on the next draw because the upload epoch changes.
         mDefaultUniformArenaOffset = 0;
         ++mDefaultUniformUploadEpoch;
+        mDefaultVertexAttributeArenaOffset = 0;
     }
 
     return angle::Result::Continue;
@@ -211,6 +212,51 @@ angle::Result ContextWgpu::uploadDefaultUniforms(const void *data, size_t size, 
 WGPUBuffer ContextWgpu::getDefaultUniformArenaBuffer() const
 {
     return mDefaultUniformArena ? mDefaultUniformArena->getBuffer().get() : nullptr;
+}
+
+angle::Result ContextWgpu::uploadDefaultVertexAttribute(
+    const gl::VertexAttribCurrentValueData &value,
+    uint32_t *offsetOut)
+{
+    // One constant attribute is a single *32x4 value, so 16 bytes is both the element size and
+    // the alignment WebGPU asks of a vertex buffer binding offset.
+    constexpr size_t kElementSize = 16;
+    constexpr size_t kMinimumSize = 4 * 1024;
+
+    if (!mDefaultVertexAttributeArena)
+    {
+        mDefaultVertexAttributeArena = std::make_unique<webgpu::BufferHelper>();
+    }
+
+    if (!mDefaultVertexAttributeArena->valid() ||
+        mDefaultVertexAttributeArenaOffset + kElementSize > mDefaultVertexAttributeArenaSize)
+    {
+        const size_t newSize = rx::roundUp(
+            std::max(kMinimumSize, mDefaultVertexAttributeArenaOffset + kElementSize), kMinimumSize);
+        // Earlier draws keep the old buffer alive through the command buffer, exactly like the
+        // default uniform arena.
+        mDefaultVertexAttributeArena->reset();
+        ANGLE_TRY(mDefaultVertexAttributeArena->initBuffer(
+            getProcs(), getDevice(), newSize,
+            WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst, webgpu::MapAtCreation::No));
+        mDefaultVertexAttributeArenaSize   = newSize;
+        mDefaultVertexAttributeArenaOffset = 0;
+    }
+
+    // The value union is exactly *32x4 whichever type the attribute currently has.
+    std::array<uint8_t, kElementSize> data = {};
+    ANGLE_UNSAFE_TODO(memcpy(data.data(), &value.Values, data.size()));
+    getProcs()->queueWriteBuffer(getQueue().get(), mDefaultVertexAttributeArena->getBuffer().get(),
+                                 mDefaultVertexAttributeArenaOffset, data.data(), data.size());
+    *offsetOut = static_cast<uint32_t>(mDefaultVertexAttributeArenaOffset);
+    mDefaultVertexAttributeArenaOffset += kElementSize;
+    return angle::Result::Continue;
+}
+
+webgpu::BufferHandle ContextWgpu::getDefaultVertexAttributeArenaHandle() const
+{
+    return mDefaultVertexAttributeArena ? mDefaultVertexAttributeArena->getBuffer()
+                                        : webgpu::BufferHandle();
 }
 
 void ContextWgpu::setColorAttachmentFormat(size_t colorIndex, WGPUTextureFormat format)
@@ -986,7 +1032,20 @@ angle::Result ContextWgpu::syncState(const gl::Context *context,
             case gl::state::DIRTY_BIT_FRAMEBUFFER_SRGB_WRITE_CONTROL_MODE:
                 break;
             case gl::state::DIRTY_BIT_CURRENT_VALUES:
+            {
+                // A disabled attribute reads the current generic value (see
+                // handleDirtyVertexBuffers), whose component type also selects the constant's
+                // WebGPU format at pipeline creation.
+                invalidateCurrentRenderPipeline();
+                const gl::AttributesMask dirtyCurrentValues =
+                    mState.getAndResetDirtyCurrentValues();
+                if ((dirtyCurrentValues & mCurrentRenderPipelineAllAttributes).any())
+                {
+                    mDirtyVertexBuffers |= dirtyCurrentValues;
+                    mDirtyBits.set(DIRTY_BIT_VERTEX_BUFFERS);
+                }
                 break;
+            }
             case gl::state::DIRTY_BIT_PROVOKING_VERTEX:
                 break;
             case gl::state::DIRTY_BIT_SAMPLE_SHADING:
@@ -1337,7 +1396,11 @@ angle::Result ContextWgpu::setupDraw(const gl::Context *context,
     }
 
     const void *adjustedIndicesPtr = indices;
-    if (mState.areClientArraysEnabled())
+    // Indexed draws always go through syncClientArrays: besides client-side arrays, it also
+    // widens 8-bit indices (WebGPU has no 8-bit index format) and keeps the index buffer binding
+    // in sync with whether this draw reads the element array buffer or streamed indices.
+    if (mState.areClientArraysEnabled() ||
+        indexTypeOrInvalid != gl::DrawElementsType::InvalidEnum)
     {
         VertexArrayWgpu *vertexArrayWgpu = GetImplAs<VertexArrayWgpu>(mState.getVertexArray());
         // Pass in original indexTypeOrInvalid into syncClientArrays because the method will need to
@@ -1442,14 +1505,30 @@ angle::Result ContextWgpu::handleDirtyRenderPipelineDesc(DirtyBits::Iterator *di
     ProgramExecutableWgpu *executable = webgpu::GetImpl(mState.getProgramExecutable());
     ASSERT(executable);
 
+    // A shader may read a location the vertex array does not enable: GL supplies the current
+    // generic value there, which this backend binds as a constant attribute. createPipeline has
+    // to declare a slot for such locations, so it receives the active mask and the component
+    // types of the current values (both feed the pipeline cache key).
+    const gl::AttributesMask activeAttribLocations =
+        executable->getExecutable()->getActiveAttribLocationsMask();
+    mRenderPipelineDesc.setActiveAttributes(
+        static_cast<uint32_t>(activeAttribLocations.bits()),
+        static_cast<uint32_t>(mState.getCurrentValuesTypeMask().bits()));
+
     webgpu::RenderPipelineHandle previousPipeline = std::move(mCurrentGraphicsPipeline);
     ANGLE_TRY(executable->getRenderPipeline(this, mRenderPipelineDesc, &mCurrentGraphicsPipeline));
     if (mCurrentGraphicsPipeline != previousPipeline)
     {
         dirtyBitsIterator->setLaterBit(DIRTY_BIT_RENDER_PIPELINE_BINDING);
     }
-    mCurrentRenderPipelineAllAttributes =
-        executable->getExecutable()->getActiveAttribLocationsMask();
+
+    if ((activeAttribLocations & ~mCurrentRenderPipelineAllAttributes).any())
+    {
+        // The new program reads a location this render pass has not bound yet.
+        dirtyBitsIterator->setLaterBit(DIRTY_BIT_VERTEX_BUFFERS);
+        mDirtyVertexBuffers |= activeAttribLocations;
+    }
+    mCurrentRenderPipelineAllAttributes = activeAttribLocations;
 
     return angle::Result::Continue;
 }

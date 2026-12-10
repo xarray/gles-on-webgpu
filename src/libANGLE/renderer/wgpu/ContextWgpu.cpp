@@ -878,8 +878,28 @@ angle::Result ContextWgpu::syncState(const gl::Context *context,
             case gl::state::DIRTY_BIT_RENDERBUFFER_BINDING:
                 break;
             case gl::state::DIRTY_BIT_VERTEX_ARRAY_BINDING:
+            {
+                // mRenderPipelineDesc caches one vertex attribute set for the whole context, while
+                // every VAO tracks its own dirty bits.  A VAO that has never been modified has no
+                // dirty bits at all, so nothing would push its (all-disabled) attribute state and
+                // the previously bound VAO's enabled slots would linger.  WebGPU then rejects the
+                // draw with "vertex buffer slot N required by the pipeline was not set".  Clear
+                // every slot the newly bound VAO does not enable; any attribute the VAO *does*
+                // enable has its own dirty bit and is synced separately.
+                const gl::VertexArray *vertexArray = glState.getVertexArray();
+                for (size_t attribIndex = 0; attribIndex < gl::MAX_VERTEX_ATTRIBS; ++attribIndex)
+                {
+                    if (vertexArray != nullptr &&
+                        vertexArray->getEnabledAttributesMask().test(attribIndex))
+                    {
+                        continue;
+                    }
+                    webgpu::PackedVertexAttribute disabledAttrib = {};
+                    mRenderPipelineDesc.setVertexAttribute(attribIndex, disabledAttrib);
+                }
                 invalidateCurrentRenderPipeline();
                 break;
+            }
             case gl::state::DIRTY_BIT_DRAW_INDIRECT_BUFFER_BINDING:
                 break;
             case gl::state::DIRTY_BIT_DISPATCH_INDIRECT_BUFFER_BINDING:

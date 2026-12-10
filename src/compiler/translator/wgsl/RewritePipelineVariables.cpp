@@ -237,6 +237,15 @@ class RewritePipelineVarOutputBuilder
 
         const TVariable *varToReplace = wgslName.builtinVar;
 
+        // Several builtins have one variable per GLSL version (gl_FragCoord vs gl_FragCoord300, for
+        // example) with distinct unique ids, and the shader's AST references the version-specific
+        // one.  Prefer the symbol table's answer so the id remembered here matches the AST.
+        if (const TSymbol *versionedBuiltin = compiler.getSymbolTable().findBuiltIn(
+                ImmutableString(wgslName.glslBuiltinName), compiler.getShaderVersion()))
+        {
+            varToReplace = static_cast<const TVariable *>(versionedBuiltin);
+        }
+
         if (varToReplace == nullptr)
         {
             // Should be declared somewhere as a symbol.
@@ -251,6 +260,11 @@ class RewritePipelineVarOutputBuilder
                           << " did not have a BuiltIn var but does have a builtin in the symbol "
                              "table"
                           << std::endl;
+            }
+            if (varToReplace == nullptr)
+            {
+                ANGLE_LOG(ERR) << "Could not resolve builtin " << wgslName.glslBuiltinName;
+                return false;
             }
         }
 
@@ -519,6 +533,38 @@ bool RewritePipelineVarOutputBuilder::GenerateMainFunctionAndIOStructs(
                     /*toStruct=*/ImmutableString(kBuiltinOutputAnnotatedStructName),
                     /*fromStruct=*/ImmutableString(kBuiltinOutputStructName), compiler,
                     IOType::Output, "gl_Position"))
+            {
+                return false;
+            }
+        }
+    }
+
+    if (compiler.getShaderType() == GL_FRAGMENT_SHADER)
+    {
+        // gl_FragCoord and gl_FrontFacing are builtin inputs that never show up in the input
+        // varyings, yet the WGSL writer appends the struct-field suffix to every builtin symbol it
+        // emits.  Declare them unconditionally: an unused @builtin(position) /
+        // @builtin(front_facing) input on a fragment shader is valid WGSL, and leaving them out
+        // makes the emitted WGSL reference an undeclared name when the shader does use them.
+        for (const char *fragmentBuiltin : {"gl_FragCoord", "gl_FrontFacing"})
+        {
+            bool alreadyDeclared = false;
+            for (const ShaderVariable &shaderVar : compiler.getInputVaryings())
+            {
+                if (shaderVar.name == std::string(fragmentBuiltin))
+                {
+                    alreadyDeclared = true;
+                }
+            }
+            if (alreadyDeclared)
+            {
+                continue;
+            }
+
+            if (!GenerateForBuiltinVar(&outVarReplacements.mInputBlock, &outVarReplacements.mAngleInputVars,
+                                       /*toStruct=*/ImmutableString(kBuiltinInputStructName),
+                                       /*fromStruct=*/ImmutableString(kBuiltinInputAnnotatedStructName),
+                                       compiler, IOType::Input, fragmentBuiltin))
             {
                 return false;
             }

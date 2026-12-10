@@ -300,8 +300,14 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
     glCaps->minAliasedLineWidth   = 1.0f;
     glCaps->maxAliasedLineWidth   = 1.0f;
 
-    // "descriptor.sampleCount must be either 1 or 4."
-    constexpr uint32_t kMaxSampleCount = 4;
+    // Multisampling is not implemented. WebGPU can create a multisampled texture, but it can
+    // neither be sampled nor copied, a multisampled depth attachment can not be resolved at all,
+    // and every render pipeline this backend builds has sampleCount 1
+    // (RenderPipelineDesc::createPipeline).  Advertising a sample count above 1 makes
+    // glRenderbufferStorageMultisample accept a request that then trips an assert in
+    // TextureWgpu::getAttachmentRenderTarget and invalidates the WebGPU device, so report single
+    // sampling and let applications fall back to their non-MSAA path.
+    constexpr uint32_t kMaxSampleCount = 1;
 
     glCaps->maxDrawBuffers         = rx::LimitToInt(limitsWgpu.maxColorAttachments);
     glCaps->maxFramebufferWidth    = rx::LimitToInt(limitsWgpu.maxTextureDimension2D);

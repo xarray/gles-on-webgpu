@@ -35,8 +35,12 @@ add_executable(gles-on-webgpu-mipmap-sampler mipmap_sampler_test.cpp)
 target_link_libraries(gles-on-webgpu-mipmap-sampler PRIVATE gles-on-webgpu)
 add_test(NAME mipmap_sampler COMMAND gles-on-webgpu-mipmap-sampler)
 
+add_executable(gles-on-webgpu-blit blit_test.cpp)
+target_link_libraries(gles-on-webgpu-blit PRIVATE gles-on-webgpu)
+add_test(NAME blit COMMAND gles-on-webgpu-blit)
+
 if(GLES_ON_WEBGPU_VULKAN_ICD)
     set_tests_properties(offscreen_clear textured_quad mrt_gbuffer depth_sample shadow_depth_only
-        uniform_array mipmap_sampler PROPERTIES
+        uniform_array mipmap_sampler blit PROPERTIES
         ENVIRONMENT "VK_ICD_FILENAMES=${GLES_ON_WEBGPU_VULKAN_ICD}")
 endif()

@@ -160,22 +160,31 @@ Worth knowing:
 
 ## Tests
 
-The tests are native-only.
+The tests are native-only and headless: each one creates a WebGPU-backed EGL
+display with a pbuffer, renders, and reads the result back.
 
 * `wgsl_translation` — compiles a GLES3 vertex/fragment shader pair through the
   translator with `SH_WGSL_OUTPUT` and checks that valid WGSL is produced. Needs
   no GPU.
-* `offscreen_clear` — creates a WebGPU-backed EGL display
-  (`EGL_PLATFORM_ANGLE_TYPE_WEBGPU_ANGLE`), renders into a pbuffer with plain
-  GLES2 and reads the pixel back.
-* `textured_quad` — renders into a pbuffer with GLES3: first a solid-colour quad
-  (vertex buffer, vertex attributes, `glDrawArrays`, a `vec4` uniform), then a
-  quad sampling a 2x2 `sampler2D` texture. The four quadrant centres are read
-  back and compared against the expected texel colours, which also pins down the
+* `offscreen_clear` — renders into a pbuffer with plain GLES2 and reads the
+  pixel back.
+* `textured_quad` — a solid-colour quad (vertex buffer, vertex attributes,
+  `glDrawArrays`, a `vec4` uniform), then a quad sampling a 2x2 `sampler2D`
+  texture. The four quadrant centres are read back, which also pins down the
   orientation of the rendered geometry.
+* `mrt_gbuffer` — four colour attachments in two formats plus a depth-stencil
+  attachment in one pass, read back.
+* `depth_sample` / `shadow_depth_only` — sampling a depth texture through a
+  `sampler2D` (the depth mirror), a depth-only render pass, and
+  `glReadPixels(GL_DEPTH_COMPONENT)`.
+* `uniform_array` / `mipmap_sampler` — default-block uniform arrays and
+  `textureLod` over a mip chain.
+* `blit` — `glBlitFramebuffer` for a 1:1 copy, a scaled nearest blit and an
+  RGBA8 → RGBA16F blit.
+* `deferred_offscreen` — the offscreen deferred example below, run as a
+  regression test.
 
 ```sh
-ctest --test-dir out -R offscreen_clear -V
 ctest --test-dir out -R textured_quad -V
 ```
 
@@ -199,6 +208,20 @@ backend creates a `WGPUSurfaceSourceXlibWindow` surface.
 
 The same source builds for the browser, where the canvas takes the window's place;
 see [WebAssembly (Emscripten)](#webassembly-emscripten).
+
+## Deferred example
+
+`examples/deferred_offscreen.cpp` renders the shape of a deferred pipeline — a
+depth-only shadow pass, a four-attachment G-Buffer with a depth texture, and a
+lighting pass that rebuilds positions by sampling that depth texture — into an
+EGL pbuffer, so it needs no window and runs headless. It writes a PPM and prints
+a checksum, and `--view albedo|normal|depth|shadow|visibility` dumps a single
+G-Buffer channel.
+
+```sh
+./out/examples/gles-on-webgpu-deferred --still --frames 2 --width 320 --height 180 \
+    --out /tmp/frame.ppm
+```
 
 ## Portability: ANGLE patches and toolchains
 

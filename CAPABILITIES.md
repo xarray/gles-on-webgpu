@@ -41,7 +41,7 @@ Status words used below:
 | `glBlitFramebuffer` | partial — color uses a direct copy when formats and sizes match, otherwise a shader pass; depth/stencil only matches-and-copies |
 | `glReadPixels` | partial — color and depth readback; depth is copied whole-subresource (a WebGPU restriction) and only for textures created with `CopySrc` |
 | Blend state | partial — no `CONSTANT_ALPHA`/`ONE_MINUS_CONSTANT_ALPHA` factors, no advanced blend equations |
-| Multisampling | partial — up to 4 samples |
+| Multisampling | **not implemented** — `GL_MAX_SAMPLES` is 1; WebGPU cannot sample, copy or depth-resolve a multisampled texture |
 | GLSL ES → WGSL shaders | supported (verified with `#version 300 es`); ES 1.00 output **unverified** |
 | Uniform arrays of scalars / vectors / matrices | supported, including the default block |
 | Arrays of samplers, shadow samplers | **not implemented** |
@@ -207,15 +207,22 @@ Point size is fixed at 1 and line width is fixed at 1
   area.
 * `glBlitFramebuffer` uses a direct texture copy for color when the source and
   destination formats and sizes match exactly and falls back to a shader pass
-  otherwise (`FramebufferWgpu::blitWithShader`). Depth/stencil blits are direct
-  copy only: a depth/stencil blit with mismatched formats or sizes is **not
-  implemented**, and MSAA resolve is not exercised.
+  otherwise (`FramebufferWgpu::blitWithShader`); the scaled and cross-format
+  paths are covered by [tests/blit_test.cpp](tests/blit_test.cpp).
+  Depth/stencil blits are direct copy only: a depth/stencil blit with
+  mismatched formats or sizes is **not implemented**, and there is no MSAA
+  resolve to do (multisampling is not implemented at all).
 * Self-copy (`glCopyTexImage*` with source == destination) is **not
   implemented**; copying a WebGPU-backed texture into a WebGPU-backed one at a
   different mip level is "not yet supported".
 * `RenderbufferWgpu::initializeContents()` is **not implemented**.
-* Multisampling: `kMaxSampleCount = 4`, matching the WebGPU rule that a
-  descriptor's sample count must be 1 or 4.
+* Multisampling is **not implemented**: `maxSamples` and `maxFramebufferSamples`
+  are 1, so `glRenderbufferStorageMultisample()` with more than one sample
+  returns `GL_INVALID_OPERATION`. WebGPU can allocate a multisampled texture,
+  but it can neither be sampled nor copied, a multisampled depth attachment
+  cannot be resolved at all, and every render pipeline is built with
+  `sampleCount = 1`, so a 4x framebuffer used to fail deep inside the backend
+  (an assert in `TextureWgpu::getAttachmentRenderTarget`) instead of here.
 * Depth/stencil: all GL compare functions and stencil ops are mapped. Limitation
   `noSeparateStencilRefsAndMasks` is set, because WebGPU has one stencil
   reference/mask per draw, not separate front/back values.
@@ -294,10 +301,13 @@ correspond to:
 * Verified input version: `#version 300 es` (see
   [tests/wgsl_translation_test.cpp](tests/wgsl_translation_test.cpp)). ESSL 1.00
   input is **unverified**.
-* Fragment output: exactly one `out vec4` per program in the verified cases;
-  multiple render targets are wired up in the backend but **unverified** here.
-* Uniforms verified: `float`, `vec4`, `sampler2D`. Uniform *arrays* are not
-  implemented by the WGSL writer (see section 9).
+* Fragment output: multiple render targets work up to
+  `GL_MAX_DRAW_BUFFERS`; the G-Buffer layout (four mixed-format attachments plus
+  depth) is verified in [tests/mrt_gbuffer_test.cpp](tests/mrt_gbuffer_test.cpp).
+* Uniforms verified: `float`, `vec4`, `sampler2D`, and arrays of scalars,
+  vectors and matrices in the default block
+  ([tests/uniform_array_test.cpp](tests/uniform_array_test.cpp)). Arrays of
+  *samplers* are not implemented by the WGSL writer (see section 9).
 
 ## 12. Patches this project needs
 
@@ -316,7 +326,7 @@ GCC/libstdc++ workarounds and do not change capabilities.
 
 ## 13. Verified end to end in this repository
 
-Exercised by `ctest` or by the GLFW example:
+Exercised by `ctest` or by the examples:
 
 * EGL display + context creation for `EGL_PLATFORM_ANGLE_TYPE_WEBGPU_ANGLE`;
   `glGetString(GL_VERSION)` reports `OpenGL ES 3.2` and `GL_RENDERER` reports
@@ -329,14 +339,30 @@ Exercised by `ctest` or by the GLFW example:
   ([textured_quad_test.cpp](tests/textured_quad_test.cpp)).
 * GLSL ES 3.00 vertex + fragment shaders translated to WGSL
   ([wgsl_translation_test.cpp](tests/wgsl_translation_test.cpp)).
+* An MRT G-Buffer: four colour attachments in two formats plus depth
+  ([mrt_gbuffer_test.cpp](tests/mrt_gbuffer_test.cpp)).
+* Sampling a depth texture through a `sampler2D`, via the depth mirror
+  ([depth_sample_test.cpp](tests/depth_sample_test.cpp)).
+* A depth-only render pass (no colour attachment) and depth readback
+  ([shadow_depth_only_test.cpp](tests/shadow_depth_only_test.cpp)).
+* Default-block uniform arrays ([uniform_array_test.cpp](tests/uniform_array_test.cpp))
+  and `textureLod` over a three-level mip chain
+  ([mipmap_sampler_test.cpp](tests/mipmap_sampler_test.cpp)).
+* `glBlitFramebuffer` for a 1:1 direct copy, a scaled nearest blit and a
+  cross-format (RGBA8 → RGBA16F) blit
+  ([blit_test.cpp](tests/blit_test.cpp)).
+* The whole deferred chain — depth-only shadow pass, MRT G-Buffer and a lighting
+  pass that reconstructs positions from the depth texture — rendered offscreen
+  and read back ([deferred_offscreen.cpp](examples/deferred_offscreen.cpp),
+  the `deferred_offscreen` test).
 * A window surface on X11, a rotating textured quad drawn with `glDrawArrays`
   and presented with `eglSwapBuffers`
   ([glfw_textured_quad.cpp](examples/glfw_textured_quad.cpp)).
 
-Everything else in this document is derived from source, not from a run — FBOs
-and MRT, depth/stencil, blending, multisampling, indexed and instanced draws,
-3D/cube/array/compressed textures, ES 1.1, EGLImage and the ES 3.1/3.2 features
-are all **unverified**.
+Everything else in this document is derived from source, not from a run —
+stencil operations, blending, multisampling (not implemented), indexed and
+instanced draws, 3D/cube/array/compressed textures, ES 1.1, EGLImage and the
+ES 3.1/3.2 features are all **unverified**.
 
 ## Silent no-ops and traps
 

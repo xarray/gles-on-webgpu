@@ -39,6 +39,27 @@ endif()
 
 find_package(PkgConfig QUIET)
 
+# The deferred-pipeline example renders into an EGL pbuffer and reads the result
+# back, so it needs neither a window nor GLFW: it can run in CI and on machines
+# without an X server.  It exercises the MRT / depth-sampling / depth-only paths
+# that a deferred renderer depends on.
+add_executable(gles-on-webgpu-deferred deferred_offscreen.cpp)
+target_link_libraries(gles-on-webgpu-deferred PRIVATE gles-on-webgpu)
+
+# Doubles as a regression test: it renders the deferred pipeline offscreen and
+# fails on any GL error, so it catches broken MRT / depth sampling / depth-only
+# passes without needing a window.
+if(GLES_ON_WEBGPU_BUILD_TESTS)
+    add_test(NAME deferred_offscreen
+             COMMAND gles-on-webgpu-deferred --still --frames 2
+                     --width 320 --height 180
+                     --out ${CMAKE_CURRENT_BINARY_DIR}/deferred_test_frame.ppm)
+    if(GLES_ON_WEBGPU_VULKAN_ICD)
+        set_tests_properties(deferred_offscreen PROPERTIES
+            ENVIRONMENT "VK_ICD_FILENAMES=${GLES_ON_WEBGPU_VULKAN_ICD}")
+    endif()
+endif()
+
 set(_glfw_target "")
 if(PkgConfig_FOUND)
     pkg_check_modules(GLFW3 QUIET IMPORTED_TARGET glfw3)

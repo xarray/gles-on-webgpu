@@ -162,6 +162,12 @@ class UtilsWgpu : angle::NonCopyable
 
     angle::Result clear(ContextWgpu *context, ClearParams params);
 
+    // P0-1: refreshes the companion rgba16float mirror of `depthImage` by sampling it as
+    // texture_depth_2d in a backend-internal full-screen pass. It is called right after a
+    // render pass that writes the depth attachment ends, so that a later pass can sample the
+    // depth texture through a regular sampler2D.
+    angle::Result mirrorDepth(ContextWgpu *context, ImageHelper *depthImage);
+
   private:
     webgpu::ShaderModuleHandle getCopyShaderModule(ContextWgpu *context, const CopyKey &key);
     webgpu::ShaderModuleHandle getBlitShaderModule(ContextWgpu *context, const BlitKey &key);
@@ -186,6 +192,9 @@ class UtilsWgpu : angle::NonCopyable
     angle::Result getClearPipeline(ContextWgpu *context,
                                    const ClearPipelineKey &key,
                                    const CachedPipeline **cachedPipelineOut);
+
+    // P0-1: lazily creates the pipeline used by mirrorDepth() and returns it.
+    angle::Result getDepthMirrorPipeline(ContextWgpu *context, const CachedPipeline **outPipeline);
 
     angle::Result createPipeline(ContextWgpu *context,
                                  WgpuPipelineOp op,
@@ -215,6 +224,7 @@ class UtilsWgpu : angle::NonCopyable
     CopyPipelineCache mCopyPipelineCache;
     BlitPipelineCache mBlitPipelineCache;
     ClearPipelineCache mClearPipelineCache;
+    std::optional<CachedPipeline> mDepthMirrorPipeline;
 };
 
 }  // namespace webgpu

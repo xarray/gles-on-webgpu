@@ -37,19 +37,24 @@ Status words used below:
 | Drawing: indirect and multi-draw | **not implemented** |
 | 2D / 3D / cube / array textures, samplers | supported, minus the format gaps below |
 | Compressed textures | partial — mapped, availability follows the WebGPU implementation; host-side decompression is a stub |
-| Framebuffers, MRT, depth/stencil | supported — only single-target color rendering is exercised here |
-| `glBlitFramebuffer` | partial — direct copy only when formats and sizes match |
-| `glReadPixels` | partial — requires a color render target |
+| Framebuffers, MRT, depth/stencil | supported — MRT (up to 4 mixed-format color attachments plus depth) and depth-only passes are covered by the tests |
+| `glBlitFramebuffer` | partial — color uses a direct copy when formats and sizes match, otherwise a shader pass; depth/stencil only matches-and-copies |
+| `glReadPixels` | partial — color and depth readback; depth is copied whole-subresource (a WebGPU restriction) and only for textures created with `CopySrc` |
 | Blend state | partial — no `CONSTANT_ALPHA`/`ONE_MINUS_CONSTANT_ALPHA` factors, no advanced blend equations |
 | Multisampling | partial — up to 4 samples |
 | GLSL ES → WGSL shaders | supported (verified with `#version 300 es`); ES 1.00 output **unverified** |
-| Uniform arrays, arrays of samplers, shadow samplers | **not implemented** |
+| Uniform arrays of scalars / vectors / matrices | supported, including the default block |
+| Arrays of samplers, shadow samplers | **not implemented** |
 | Transform feedback | **not implemented** (no-op) |
 | Compute shaders (ES 3.1) | **not implemented** (no-op) |
 | SSBO / atomic counters / image load-store (ES 3.1) | **not implemented** (limits are 0) |
 | Query objects (occlusion, timer) | **not implemented** — always report 0 |
 | Fences and sync objects | **not implemented** — always report signalled |
 | ES 1.1 fixed function | unverified |
+
+The gaps that block a deferred renderer were tracked in
+[TODO_DEFERRED_PIPELINE.md](TODO_DEFERRED_PIPELINE.md); sampling depth textures,
+half-float render targets and MRT are now implemented (see section 5).
 
 ## 1. Version and entry points
 
@@ -164,6 +169,16 @@ Point size is fixed at 1 and line width is fixed at 1
   `GL_CLAMP_TO_BORDER` is **not implemented**.
 * Filters: the four GL combinations map onto WebGPU mag/min/mipmap filters;
   `GL_NEAREST`/`GL_LINEAR` are emulated through the LOD clamp, as on Vulkan.
+* **Depth textures are sampleable through a `sampler2D`.** WebGPU can only bind a
+  depth texture as `texture_depth_2d`, so the backend keeps a companion
+  `rgba16float` mirror per depth texture
+  (`ImageHelper::getDepthMirrorView()`), refreshed by a backend-internal full
+  screen pass when the render pass that wrote the depth attachment ends
+  (`UtilsWgpu::mirrorDepth()`), and binds that mirror for `sampler2D`
+  (`ProgramExecutableWgpu::getSamplerAndTextureBindGroup()`). The mirror costs
+  one extra texture and one extra pass per depth-sampled FBO per frame, and
+  16-bit precision is only enough for position reconstruction, not exact depth
+  comparisons.
 * **Not implemented:** arrays of samplers, incomplete textures (a sampler bound
   to an incomplete texture aborts the draw), and shadow samplers
   (`sampler2DShadow` / `GL_COMPARE_REF_TO_TEXTURE`). See
@@ -181,12 +196,20 @@ Point size is fixed at 1 and line width is fixed at 1
 * **Requires the shader-output patch** below: with the upstream value
   (`MAX_COMBINED_SHADER_OUTPUT_RESOURCES = 0`) any fragment shader that writes an
   output fails to link, i.e. nothing renders at all.
-* `glReadPixels` reads back through the framebuffer's color read render target;
-  the texture readback path aborts when there is none.
-* `glBlitFramebuffer` uses a direct texture copy when the source and destination
-  formats and sizes match exactly; any other case, including depth/stencil with
-  mismatched formats, is **not implemented** — there is no shader-based blit
-  fallback.
+* Depth-only passes (no color attachment, `glDrawBuffer(GL_NONE)`) produce a
+  WebGPU render pass with `colorAttachmentCount = 0`; the shadow-cast stages of
+  a deferred renderer rely on this.
+* `glReadPixels` reads back from the color read render target, or from the
+  depth-stencil render target for `GL_DEPTH_COMPONENT` / `GL_STENCIL_INDEX_OES`
+  (`GL_NV_read_depth`). WebGPU requires a copy to cover the *entire* subresource
+  for depth/stencil formats, so those reads copy the whole level and pick the
+  requested rectangle on the CPU; color reads still copy only the requested
+  area.
+* `glBlitFramebuffer` uses a direct texture copy for color when the source and
+  destination formats and sizes match exactly and falls back to a shader pass
+  otherwise (`FramebufferWgpu::blitWithShader`). Depth/stencil blits are direct
+  copy only: a depth/stencil blit with mismatched formats or sizes is **not
+  implemented**, and MSAA resolve is not exercised.
 * Self-copy (`glCopyTexImage*` with source == destination) is **not
   implemented**; copying a WebGPU-backed texture into a WebGPU-backed one at a
   different mip level is "not yet supported".
@@ -229,8 +252,11 @@ the corresponding entry points silently succeed without doing anything:
   `maxTransformFeedback*` limits are 0.
 * **Shader storage buffers, atomic counters, image load/store** (ES 3.1): the
   matching `max*` limits are 0.
-* **Uniform arrays of scalars, vectors and matrices** inside uniform blocks are
-  **not implemented** (`wgpu_wgsl_util.cpp`; there is an ANGLE `TODO` for it).
+* **Arrays of samplers** (e.g. `sampler2D ShadowMap[4]`) and shadow samplers
+  are **not implemented** (`wgpu_wgsl_util.cpp`; there is an ANGLE `TODO` for
+  it). Arrays of scalars, vectors and matrices are supported, both in the
+  default block and in uniform blocks — verified for the default block by
+  [tests/uniform_array_test.cpp](tests/uniform_array_test.cpp).
 
 ## 10. Extensions advertised by the backend
 
@@ -256,6 +282,8 @@ correspond to:
 | `EGLImageExternalEssl3OES` | `GL_OES_EGL_image_external_essl3` |
 | `EGLImageExternalWrapModesEXT` | `GL_EXT_EGL_image_external_wrap_modes` |
 | `requiredInternalformatOES` | `GL_OES_required_internalformat` |
+| `colorBufferFloatEXT` | `GL_EXT_color_buffer_float` |
+| `readDepthNV` | `GL_NV_read_depth` |
 
 ## 11. Shaders
 

@@ -422,6 +422,11 @@ class ContextWgpu : public ContextImpl
     webgpu::CommandEncoderHandle mCurrentCommandEncoder;
     webgpu::RenderPassEncoderHandle mCurrentRenderPass;
 
+    // P0-1: depth texture written by the active render pass, if any. Its companion rgba16float
+    // sampling mirror is refreshed once the pass ends, so that a later pass can sample the depth
+    // texture through a regular sampler2D.
+    webgpu::ImageHelper *mDepthMirrorImage = nullptr;
+
     webgpu::CommandBuffer mCommandBuffer;
 
     webgpu::RenderPipelineDesc mRenderPipelineDesc;

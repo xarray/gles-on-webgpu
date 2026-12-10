@@ -477,6 +477,8 @@ void ImageHelper::resetImage()
     mProcTable           = nullptr;
     mTexture             = nullptr;
     mTextureDescriptor   = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    mMirrorTexture       = nullptr;
+    mMirrorInitialized   = false;
     mInitialized         = false;
     mFirstAllocatedLevel = gl::LevelIndex(0);
     mCompressionBlockWidth  = 1;
@@ -632,7 +634,8 @@ angle::Result ImageHelper::readPixels(rx::ContextWgpu *contextWgpu,
                                       const rx::PackPixelsParams &packPixelsParams,
                                       webgpu::LevelIndex level,
                                       uint32_t layer,
-                                      void *pixels)
+                                      void *pixels,
+                                      WGPUTextureAspect aspect)
 {
     if (mActualFormatID == angle::FormatID::NONE)
     {
@@ -647,13 +650,26 @@ angle::Result ImageHelper::readPixels(rx::ContextWgpu *contextWgpu,
         webgpu::RenderPassClosureReason::CopyBufferToTexture, &encoder));
 
     const angle::Format &actualFormat = angle::Format::Get(mActualFormatID);
+
+    // WebGPU requires the copy to cover the entire subresource when the format is a depth/stencil
+    // format or the texture is multisampled.  GL allows reading an arbitrary sub-rectangle, so in
+    // that case copy the whole level and pick the requested rectangle out of the staging buffer.
+    const bool copyWholeLevel = aspect != WGPUTextureAspect_All || mTextureDescriptor.sampleCount > 1;
+    gl::Rectangle copyArea    = area;
+    if (copyWholeLevel)
+    {
+        const WGPUExtent3D levelSize = getLevelSize(level);
+        copyArea = gl::Rectangle(0, 0, static_cast<int>(levelSize.width),
+                                 static_cast<int>(levelSize.height));
+    }
+
     uint32_t textureBytesPerRow =
-        roundUp(actualFormat.pixelBytes * area.width, kCopyBufferAlignment);
+        roundUp(actualFormat.pixelBytes * copyArea.width, kCopyBufferAlignment);
     WGPUTexelCopyBufferLayout textureDataLayout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     textureDataLayout.bytesPerRow  = textureBytesPerRow;
-    textureDataLayout.rowsPerImage = area.height;
+    textureDataLayout.rowsPerImage = copyArea.height;
 
-    size_t allocationSize = textureBytesPerRow * area.height;
+    size_t allocationSize = textureBytesPerRow * copyArea.height;
 
     BufferHelper bufferHelper;
     ANGLE_TRY(bufferHelper.initBuffer(mProcTable, device, allocationSize,
@@ -664,15 +680,18 @@ angle::Result ImageHelper::readPixels(rx::ContextWgpu *contextWgpu,
     copyBuffer.layout = textureDataLayout;
 
     WGPUTexelCopyTextureInfo copyTexture = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-    copyTexture.origin.x = area.x;
-    copyTexture.origin.y = area.y;
+    copyTexture.origin.x = copyArea.x;
+    copyTexture.origin.y = copyArea.y;
     copyTexture.origin.z = layer;
     copyTexture.texture  = mTexture.get();
     copyTexture.mipLevel = level.get();
+    // A depth-stencil texture has to be copied with an explicit aspect; only a pure depth or pure
+    // stencil format accepts All.
+    copyTexture.aspect = aspect;
 
     WGPUExtent3D copySize = WGPU_EXTENT_3D_INIT;
-    copySize.width  = area.width;
-    copySize.height = area.height;
+    copySize.width  = copyArea.width;
+    copySize.height = copyArea.height;
     mProcTable->commandEncoderCopyTextureToBuffer(encoder.get(), &copyTexture, &copyBuffer,
                                                   &copySize);
 
@@ -680,7 +699,13 @@ angle::Result ImageHelper::readPixels(rx::ContextWgpu *contextWgpu,
 
     ANGLE_TRY(bufferHelper.mapImmediate(contextWgpu, WGPUMapMode_Read, 0, allocationSize));
     const uint8_t *readPixelBuffer = bufferHelper.getMapReadPointer(0, allocationSize);
-    PackPixels(packPixelsParams, actualFormat, textureBytesPerRow, readPixelBuffer,
+
+    // Point PackPixels at the top-left texel of the requested rectangle inside the staged copy.
+    const uint8_t *sourcePixels =
+        readPixelBuffer + (area.y - copyArea.y) * textureBytesPerRow +
+        (area.x - copyArea.x) * actualFormat.pixelBytes;
+
+    PackPixels(packPixelsParams, actualFormat, textureBytesPerRow, sourcePixels,
                static_cast<uint8_t *>(pixels));
     return angle::Result::Continue;
 }
@@ -702,6 +727,74 @@ angle::Result ImageHelper::createFullTextureView(TextureViewHandle &textureViewO
                              mTextureDescriptor.size.depthOrArrayLayers, textureViewOut,
                              desiredViewDimension, WGPUTextureAspect_All,
                              WGPUTextureFormat_Undefined);
+}
+
+bool ImageHelper::isDepthFormat() const
+{
+    switch (mTextureDescriptor.format)
+    {
+        case WGPUTextureFormat_Depth16Unorm:
+        case WGPUTextureFormat_Depth24Plus:
+        case WGPUTextureFormat_Depth24PlusStencil8:
+        case WGPUTextureFormat_Depth32Float:
+        case WGPUTextureFormat_Depth32FloatStencil8:
+            return true;
+        default:
+            return false;
+    }
+}
+
+angle::Result ImageHelper::createDepthOnlyFullView(TextureViewHandle &textureViewOut)
+{
+    // A combined depth-stencil format has to be viewed with the DepthOnly aspect; a format that
+    // is already depth-only (Depth24Plus, Depth32Float, ...) must use All, since it has no
+    // stencil to strip.
+    const WGPUTextureAspect aspect =
+        (mTextureDescriptor.format == WGPUTextureFormat_Depth24PlusStencil8 ||
+         mTextureDescriptor.format == WGPUTextureFormat_Depth32FloatStencil8)
+            ? WGPUTextureAspect_DepthOnly
+            : WGPUTextureAspect_All;
+
+    return createTextureView(mFirstAllocatedLevel, mTextureDescriptor.mipLevelCount, 0,
+                             mTextureDescriptor.size.depthOrArrayLayers, textureViewOut,
+                             WGPUTextureViewDimension_2D, aspect, WGPUTextureFormat_Undefined);
+}
+
+angle::Result ImageHelper::getDepthMirrorView(const DawnProcTable *wgpu,
+                                              DeviceHandle device,
+                                              TextureViewHandle &textureViewOut)
+{
+    if (!mMirrorInitialized)
+    {
+        // The mirror only carries depth values in .r and is always sampled through a
+        // filterable sampler2D, so a single level of RGBA16F is enough.
+        WGPUTextureDescriptor mirrorDesc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        mirrorDesc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
+                           WGPUTextureUsage_CopySrc;
+        mirrorDesc.dimension     = WGPUTextureDimension_2D;
+        mirrorDesc.size          = {mTextureDescriptor.size.width, mTextureDescriptor.size.height,
+                                    1};
+        mirrorDesc.format        = WGPUTextureFormat_RGBA16Float;
+        mirrorDesc.mipLevelCount = 1;
+        mirrorDesc.sampleCount   = 1;
+
+        mMirrorTexture =
+            TextureHandle::Acquire(wgpu, wgpu->deviceCreateTexture(device.get(), &mirrorDesc));
+        mMirrorInitialized = true;
+    }
+
+    WGPUTextureViewDescriptor viewDesc = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+    viewDesc.format                    = WGPUTextureFormat_RGBA16Float;
+    viewDesc.dimension                 = WGPUTextureViewDimension_2D;
+    viewDesc.baseMipLevel              = 0;
+    viewDesc.mipLevelCount             = 1;
+    viewDesc.baseArrayLayer            = 0;
+    viewDesc.arrayLayerCount           = 1;
+    viewDesc.aspect                    = WGPUTextureAspect_All;
+
+    textureViewOut = TextureViewHandle::Acquire(
+        mProcTable, mProcTable->textureCreateView(mMirrorTexture.get(), &viewDesc));
+    return angle::Result::Continue;
 }
 
 angle::Result ImageHelper::createTextureView(

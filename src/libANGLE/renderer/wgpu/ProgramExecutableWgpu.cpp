@@ -194,11 +194,26 @@ angle::Result ProgramExecutableWgpu::getSamplerAndTextureBindGroup(
                 WGPUBindGroupEntry textureBindGroupEntry = WGPU_BIND_GROUP_ENTRY_INIT;
                 textureBindGroupEntry.binding = textureSlot;
 
+                const WGPUTextureViewDimension viewDimension =
+                    gl_wgpu::GetWgpuTextureViewDimension(samplerBinding.textureType);
+
                 webgpu::TextureViewHandle textureView;
-                ANGLE_TRY(textureWgpu->getImage()->createFullTextureView(
-                    textureView,
-                    /*desiredViewDimension=*/gl_wgpu::GetWgpuTextureViewDimension(
-                        samplerBinding.textureType)));
+                if (textureWgpu->getImage()->isDepthFormat() &&
+                    viewDimension == WGPUTextureViewDimension_2D)
+                {
+                    // P0-1: WebGPU can only expose a depth texture to shaders as texture_depth_2d,
+                    // so a GL sampler2D bound to it cannot sample it directly. Bind the backend's
+                    // companion rgba16float mirror instead, which the render pass that wrote the
+                    // depth attachment keeps up to date. rgba16float is filterable, so the existing
+                    // "filtering sampler + float" layout stays valid.
+                    ANGLE_TRY(textureWgpu->getImage()->getDepthMirrorView(
+                        wgpu, contextWgpu->getDevice(), textureView));
+                }
+                else
+                {
+                    ANGLE_TRY(textureWgpu->getImage()->createFullTextureView(textureView,
+                                                                            viewDimension));
+                }
                 textureViews.push_back(textureView);
                 textureBindGroupEntry.textureView = textureView.get();
                 bindings.push_back(textureBindGroupEntry);

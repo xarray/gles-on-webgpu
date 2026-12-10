@@ -802,6 +802,185 @@ angle::Result UtilsWgpu::clear(ContextWgpu *context, ClearParams params)
     return angle::Result::Continue;
 }
 
+angle::Result UtilsWgpu::getDepthMirrorPipeline(ContextWgpu *context,
+                                                const CachedPipeline **outPipeline)
+{
+    if (mDepthMirrorPipeline.has_value())
+    {
+        *outPipeline = &mDepthMirrorPipeline.value();
+        return angle::Result::Continue;
+    }
+
+    // Full-screen triangle that samples the depth texture as texture_depth_2d and copies the
+    // depth value into the .r channel of an RGBA16F attachment. Keeping the raw depth value
+    // (rather than linearizing it) makes the mirror behave exactly like a depth texture bound
+    // to a sampler2D would have. The v coordinate is flipped because WebGPU's framebuffer y
+    // axis points down while NDC y points up, which keeps each mirror texel aligned with the
+    // depth texel of the same screen position.
+    const std::string shaderSource = R"(
+@group(0) @binding(0) var depthTexture : texture_depth_2d;
+@group(0) @binding(1) var depthSampler : sampler;
+
+struct VertexOutput {
+    @builtin(position) position : vec4<f32>,
+    @location(0) texCoord : vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vertexIndex : u32) -> VertexOutput {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0)
+    );
+    var output : VertexOutput;
+    output.position = vec4<f32>(pos[vertexIndex], 0.0, 1.0);
+    output.texCoord = vec2<f32>(pos[vertexIndex].x * 0.5 + 0.5, 0.5 - pos[vertexIndex].y * 0.5);
+    return output;
+}
+
+@fragment
+fn fs_main(in : VertexOutput) -> @location(0) vec4<f32> {
+    let depth = textureSample(depthTexture, depthSampler, in.texCoord);
+    return vec4<f32>(depth, 0.0, 0.0, 1.0);
+}
+)";
+
+    webgpu::ShaderModuleHandle shaderModule = getShaderModule(context, shaderSource);
+
+    WGPUBindGroupLayoutEntry bglEntries[2] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
+                                              WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    bglEntries[0].binding               = 0;
+    bglEntries[0].visibility            = WGPUShaderStage_Fragment;
+    bglEntries[0].texture.sampleType    = WGPUTextureSampleType_Depth;
+    bglEntries[0].texture.viewDimension = WGPUTextureViewDimension_2D;
+
+    bglEntries[1].binding      = 1;
+    bglEntries[1].visibility   = WGPUShaderStage_Fragment;
+    bglEntries[1].sampler.type = WGPUSamplerBindingType_NonFiltering;
+
+    WGPUBindGroupLayoutDescriptor bglDesc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    bglDesc.entryCount                    = 2;
+    bglDesc.entries                       = bglEntries;
+
+    WGPUDevice device         = context->getDevice().get();
+    const DawnProcTable *wgpu = webgpu::GetProcs(context);
+
+    CachedPipeline newPipeline;
+    newPipeline.bindGroupLayout = webgpu::BindGroupLayoutHandle::Acquire(
+        wgpu, wgpu->deviceCreateBindGroupLayout(device, &bglDesc));
+
+    WGPURenderPipelineDescriptor pipelineDesc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    pipelineDesc.primitive.topology           = WGPUPrimitiveTopology_TriangleList;
+    pipelineDesc.primitive.cullMode           = WGPUCullMode_None;
+    pipelineDesc.multisample.count            = 1;
+
+    pipelineDesc.vertex.bufferCount = 0;
+    pipelineDesc.vertex.buffers     = nullptr;
+    pipelineDesc.vertex.module      = shaderModule.get();
+    pipelineDesc.vertex.entryPoint  = {kVertexEntryPoint, sizeof(kVertexEntryPoint) - 1};
+
+    WGPUColorTargetState colorTargetState = WGPU_COLOR_TARGET_STATE_INIT;
+    colorTargetState.format               = WGPUTextureFormat_RGBA16Float;
+    colorTargetState.writeMask            = WGPUColorWriteMask_All;
+
+    WGPUFragmentState fragmentState = WGPU_FRAGMENT_STATE_INIT;
+    fragmentState.module            = shaderModule.get();
+    fragmentState.entryPoint        = {kFragmentEntryPoint, sizeof(kFragmentEntryPoint) - 1};
+    fragmentState.targetCount       = 1;
+    fragmentState.targets           = &colorTargetState;
+    pipelineDesc.fragment           = &fragmentState;
+
+    WGPUPipelineLayoutDescriptor plDesc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    plDesc.bindGroupLayoutCount         = 1;
+    plDesc.bindGroupLayouts             = &newPipeline.bindGroupLayout.get();
+
+    webgpu::PipelineLayoutHandle pipelineLayout;
+    pipelineLayout = webgpu::PipelineLayoutHandle::Acquire(
+        wgpu, wgpu->deviceCreatePipelineLayout(device, &plDesc));
+    pipelineDesc.layout = pipelineLayout.get();
+
+    newPipeline.pipeline = webgpu::RenderPipelineHandle::Acquire(
+        wgpu, wgpu->deviceCreateRenderPipeline(device, &pipelineDesc));
+
+    mDepthMirrorPipeline = std::move(newPipeline);
+    *outPipeline         = &mDepthMirrorPipeline.value();
+    return angle::Result::Continue;
+}
+
+angle::Result UtilsWgpu::mirrorDepth(ContextWgpu *context, ImageHelper *depthImage)
+{
+    const WGPUTextureDescriptor &depthDesc = depthImage->getTextureDescriptor();
+    // Only 2D, single-layer, single-sample depth textures are mirrored: arrays, 3D textures and
+    // multisampled attachments are not sampled this way. Depth renderbuffers have no
+    // TextureBinding usage, so requiring it also skips the default framebuffer's depth
+    // attachment.
+    if (depthDesc.dimension != WGPUTextureDimension_2D || depthDesc.sampleCount != 1 ||
+        depthDesc.size.depthOrArrayLayers != 1 ||
+        (depthDesc.usage & WGPUTextureUsage_TextureBinding) == 0)
+    {
+        return angle::Result::Continue;
+    }
+
+    const DawnProcTable *wgpu = webgpu::GetProcs(context);
+
+    webgpu::TextureViewHandle depthView;
+    ANGLE_TRY(depthImage->createDepthOnlyFullView(depthView));
+
+    webgpu::TextureViewHandle mirrorView;
+    ANGLE_TRY(depthImage->getDepthMirrorView(wgpu, context->getDevice(), mirrorView));
+
+    const CachedPipeline *cachedPipeline = nullptr;
+    ANGLE_TRY(getDepthMirrorPipeline(context, &cachedPipeline));
+
+    WGPUSamplerDescriptor samplerDesc = WGPU_SAMPLER_DESCRIPTOR_INIT;
+    samplerDesc.addressModeU          = WGPUAddressMode_ClampToEdge;
+    samplerDesc.addressModeV          = WGPUAddressMode_ClampToEdge;
+    samplerDesc.addressModeW          = WGPUAddressMode_ClampToEdge;
+    samplerDesc.magFilter             = WGPUFilterMode_Nearest;
+    samplerDesc.minFilter             = WGPUFilterMode_Nearest;
+    samplerDesc.maxAnisotropy         = 1;
+    webgpu::SamplerHandle sampler      = webgpu::SamplerHandle::Acquire(
+        wgpu, wgpu->deviceCreateSampler(context->getDevice().get(), &samplerDesc));
+
+    WGPUBindGroupEntry bgEntries[2] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+    bgEntries[0].binding            = 0;
+    bgEntries[0].textureView        = depthView.get();
+    bgEntries[1].binding            = 1;
+    bgEntries[1].sampler            = sampler.get();
+
+    WGPUBindGroupDescriptor bgDesc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    bgDesc.layout                  = cachedPipeline->bindGroupLayout.get();
+    bgDesc.entryCount              = 2;
+    bgDesc.entries                 = bgEntries;
+
+    webgpu::BindGroupHandle bindGroup = webgpu::BindGroupHandle::Acquire(
+        wgpu, wgpu->deviceCreateBindGroup(context->getDevice().get(), &bgDesc));
+
+    webgpu::PackedRenderPassDescriptor renderPassDesc;
+    webgpu::PackedRenderPassColorAttachment colorAttachment;
+    colorAttachment.view       = mirrorView;
+    colorAttachment.loadOp     = WGPULoadOp_Clear;
+    colorAttachment.clearValue = gl::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+    colorAttachment.storeOp    = WGPUStoreOp_Store;
+    colorAttachment.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+    renderPassDesc.colorAttachments.push_back(colorAttachment);
+
+    ANGLE_TRY(context->endRenderPass(webgpu::RenderPassClosureReason::CopyImage));
+    ANGLE_TRY(context->startRenderPass(renderPassDesc));
+
+    webgpu::CommandBuffer &commandBuffer = context->getCommandBuffer();
+    commandBuffer.setPipeline(cachedPipeline->pipeline);
+    commandBuffer.setBindGroup(0, bindGroup);
+    commandBuffer.setViewport(0, 0, depthDesc.size.width, depthDesc.size.height, 0, 1);
+    commandBuffer.setScissorRect(0, 0, depthDesc.size.width, depthDesc.size.height);
+    commandBuffer.draw(3, 1, 0, 0);
+
+    ANGLE_TRY(context->endRenderPass(webgpu::RenderPassClosureReason::CopyImage));
+
+    return angle::Result::Continue;
+}
+
 angle::Result UtilsWgpu::drawQuad(ContextWgpu *context,
                                   WgpuPipelineOp op,
                                   webgpu::TextureViewHandle dst,

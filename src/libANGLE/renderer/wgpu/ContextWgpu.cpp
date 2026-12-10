@@ -1181,6 +1181,13 @@ angle::Result ContextWgpu::startRenderPass(const webgpu::PackedRenderPassDescrip
     mCurrentRenderPass = webgpu::CreateRenderPass(wgpu, mCurrentCommandEncoder, desc);
     mDirtyBits |= mNewRenderPassDirtyBits;
 
+    // P0-1: remember the depth texture this pass writes, if any, so its companion sampling mirror
+    // can be refreshed once the pass ends. Backend-internal passes (clear/blit/mirror) carry no
+    // depth attachment and therefore reset this to null.
+    mDepthMirrorImage = desc.depthStencilAttachment.has_value()
+                            ? desc.depthStencilAttachment->image
+                            : nullptr;
+
     return angle::Result::Continue;
 }
 
@@ -1205,6 +1212,17 @@ angle::Result ContextWgpu::endRenderPass(webgpu::RenderPassClosureReason closure
     }
 
     mDirtyBits.set(DIRTY_BIT_RENDER_PASS);
+
+    // P0-1: the depth texture written by the render pass that just ended needs its companion
+    // rgba16float mirror refreshed so a later pass can sample it through a sampler2D. Clear the
+    // member first: mirrorDepth brackets its own work with start/endRenderPass and must not
+    // re-enter this block.
+    if (mDepthMirrorImage != nullptr)
+    {
+        webgpu::ImageHelper *depthImage = mDepthMirrorImage;
+        mDepthMirrorImage               = nullptr;
+        ANGLE_TRY(mUtils.mirrorDepth(this, depthImage));
+    }
 
     return angle::Result::Continue;
 }

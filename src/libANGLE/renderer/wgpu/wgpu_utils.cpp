@@ -255,6 +255,15 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
     glExtensions->textureStorageEXT = true;
     glExtensions->rgb8Rgba8OES      = true;
 
+    // EXT_color_buffer_float.  WebGPU renders into r16float/rg16float/rgba16float,
+    // r32float/rg32float/rgba32float and rg11b10ufloat, so expose the matching GL extension:
+    // it is what makes SizedHalfFloatRGBATextureAttachmentSupport() (and the 32-bit variants)
+    // accept those formats as colour attachments in ES 3.0+.  Without it a deferred G-Buffer's
+    // RGBA16F targets fail framebuffer completeness inside ANGLE before WebGPU sees them.
+    // Note r32float/rgba32float are not filterable in WebGPU; a filterable binding to one of
+    // them is invalid (see the non-filtering sample-type handling in the binding layout).
+    glExtensions->colorBufferFloatEXT = true;
+
     glExtensions->EGLImageOES                  = true;
     glExtensions->EGLImageExternalOES          = true;
     glExtensions->EGLImageExternalEssl3OES     = true;
@@ -264,6 +273,12 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
 
     // Depth/stencil extensions
     glExtensions->packedDepthStencilOES = true;
+
+    // NV_read_depth: glReadPixels(GL_DEPTH_COMPONENT) straight out of a depth attachment, which
+    // the shadow debug views use.  It also gates ANGLE's own validation of depth readback
+    // (ValidReadPixelsFormatType()); the backend copies the depth aspect of the texture out in
+    // FramebufferWgpu::readPixels + ImageHelper::readPixels(aspect).
+    glExtensions->readDepthNV = true;
 
     // Blit extensions
     glExtensions->framebufferBlitANGLE = true;

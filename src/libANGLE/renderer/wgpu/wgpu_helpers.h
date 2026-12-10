@@ -215,7 +215,8 @@ class ImageHelper : public angle::Subject
                              const rx::PackPixelsParams &packPixelsParams,
                              webgpu::LevelIndex level,
                              uint32_t layer,
-                             void *pixels);
+                             void *pixels,
+                             WGPUTextureAspect aspect = WGPUTextureAspect_All);
 
     angle::Result createTextureViewSingleLevel(gl::LevelIndex targetLevel,
                                                uint32_t layerIndex,
@@ -224,6 +225,21 @@ class ImageHelper : public angle::Subject
                                                WGPUTextureFormat format);
     angle::Result createFullTextureView(TextureViewHandle &textureViewOut,
                                         WGPUTextureViewDimension desiredViewDimension);
+
+    // P0-1: WebGPU can only expose a depth/depth-stencil texture to shaders as
+    // `texture_depth_2d`, never as `texture_2d<f32>`, so a GL `sampler2D` bound to such a
+    // texture cannot sample it directly. The backend therefore keeps a companion
+    // `rgba16float` "mirror" texture in sync with the depth attachment and binds that for
+    // `sampler2D`. These helpers manage that mirror.
+    bool isDepthFormat() const;
+    // Creates a texture_depth_2d (or texture_depth_2d_array for layered images) view of this
+    // depth texture.
+    angle::Result createDepthOnlyFullView(TextureViewHandle &textureViewOut);
+    // Lazily creates the companion mirror texture if needed and returns a full texture_2d view
+    // of it.
+    angle::Result getDepthMirrorView(const DawnProcTable *wgpu,
+                                     DeviceHandle device,
+                                     TextureViewHandle &textureViewOut);
     angle::Result createTextureView(gl::LevelIndex targetLevel,
                                     uint32_t levelCount,
                                     uint32_t layerIndex,
@@ -264,6 +280,11 @@ class ImageHelper : public angle::Subject
     // Block size of compressed formats (1x1 for uncompressed formats).
     uint32_t mCompressionBlockWidth  = 1;
     uint32_t mCompressionBlockHeight = 1;
+
+    // P0-1: companion rgba16float texture that mirrors the contents of a depth texture so it
+    // can be sampled through a regular `sampler2D`. Lazily created on first use.
+    TextureHandle mMirrorTexture;
+    bool mMirrorInitialized = false;
 
     std::vector<std::vector<SubresourceUpdate>> mSubresourceQueue;
 };

@@ -15,7 +15,28 @@ add_executable(gles-on-webgpu-textured-quad textured_quad_test.cpp)
 target_link_libraries(gles-on-webgpu-textured-quad PRIVATE gles-on-webgpu)
 add_test(NAME textured_quad COMMAND gles-on-webgpu-textured-quad)
 
+add_executable(gles-on-webgpu-mrt-gbuffer mrt_gbuffer_test.cpp)
+target_link_libraries(gles-on-webgpu-mrt-gbuffer PRIVATE gles-on-webgpu)
+add_test(NAME mrt_gbuffer COMMAND gles-on-webgpu-mrt-gbuffer)
+
+add_executable(gles-on-webgpu-depth-sample depth_sample_test.cpp)
+target_link_libraries(gles-on-webgpu-depth-sample PRIVATE gles-on-webgpu)
+add_test(NAME depth_sample COMMAND gles-on-webgpu-depth-sample)
+
+add_executable(gles-on-webgpu-shadow-depth-only shadow_depth_only_test.cpp)
+target_link_libraries(gles-on-webgpu-shadow-depth-only PRIVATE gles-on-webgpu)
+add_test(NAME shadow_depth_only COMMAND gles-on-webgpu-shadow-depth-only)
+
+add_executable(gles-on-webgpu-uniform-array uniform_array_test.cpp)
+target_link_libraries(gles-on-webgpu-uniform-array PRIVATE gles-on-webgpu)
+add_test(NAME uniform_array COMMAND gles-on-webgpu-uniform-array)
+
+add_executable(gles-on-webgpu-mipmap-sampler mipmap_sampler_test.cpp)
+target_link_libraries(gles-on-webgpu-mipmap-sampler PRIVATE gles-on-webgpu)
+add_test(NAME mipmap_sampler COMMAND gles-on-webgpu-mipmap-sampler)
+
 if(GLES_ON_WEBGPU_VULKAN_ICD)
-    set_tests_properties(offscreen_clear textured_quad PROPERTIES
+    set_tests_properties(offscreen_clear textured_quad mrt_gbuffer depth_sample shadow_depth_only
+        uniform_array mipmap_sampler PROPERTIES
         ENVIRONMENT "VK_ICD_FILENAMES=${GLES_ON_WEBGPU_VULKAN_ICD}")
 endif()

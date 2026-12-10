@@ -1309,7 +1309,26 @@ bool OutputWGSLTraverser::visitBinary(Visit, TIntermBinary *binaryNode)
             {
                 groupedTraverse(leftNode);
                 mSink << " " << opInfo.opName << " ";
+                // WGSL requires the right operand of a shift to be an unsigned integer (scalar or
+                // vector) that matches the shape of the left operand.  GLSL permits a signed right
+                // operand, so insert a conversion when necessary.  Without this the generated WGSL
+                // fails to parse with "no matching overload for 'operator << (i32, i32)'".
+                const bool isShift = op == TOperator::EOpBitShiftLeft ||
+                                     op == TOperator::EOpBitShiftRight;
+                const bool needsUnsignedCast = isShift && rightType.getBasicType() != EbtUInt;
+                if (needsUnsignedCast)
+                {
+                    // Emit a WGSL conversion call, e.g. u32(...) or vec2<u32>(...).
+                    TType unsignedRightType(rightType);
+                    unsignedRightType.setBasicType(EbtUInt);
+                    emitType(unsignedRightType);
+                    mSink << "(";
+                }
                 groupedTraverse(rightNode);
+                if (needsUnsignedCast)
+                {
+                    mSink << ")";
+                }
             }
             else if (opInfo.wgslWrapperFn)
             {

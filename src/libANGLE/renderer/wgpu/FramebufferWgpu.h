@@ -124,6 +124,11 @@ class FramebufferWgpu : public FramebufferImpl
   private:
     gl::ColorF getClearColorWithCorrectAlpha(const gl::ColorF &clearValue, size_t drawBufferIndex);
 
+    // P0-1: returns the image of the depth *texture* attachment (null for depth renderbuffers and
+    // FBOs without a depth attachment), which is the only kind that can be sampled through a GL
+    // sampler2D and therefore needs a companion sampling mirror.
+    webgpu::ImageHelper *getSampleableDepthImage();
+
     angle::Result clearImpl(const gl::Context *context,
                             gl::DrawBufferMask clearColorBuffers,
                             bool clearDepth,

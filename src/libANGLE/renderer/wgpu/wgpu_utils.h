@@ -120,6 +120,8 @@ ANGLE_EGL_OBJECTS_X(ANGLE_PRE_DECLARE_WGPU_OBJECT)
 
 namespace webgpu
 {
+class ImageHelper;
+
 #define ANGLE_DECLARE_WGPU_HANDLE_REF_FUNCS(OBJ, obj)                           \
     inline void AddRefWGPUCHandle(const DawnProcTable *wgpu, WGPU##OBJ handle)  \
     {                                                                           \
@@ -416,6 +418,10 @@ struct PackedRenderPassDepthStencilAttachment
     WGPUStoreOp stencilStoreOp = WGPUStoreOp_Undefined;
     bool stencilReadOnly       = false;
     uint32_t stencilClearValue = 0;
+    // The image backing `view`, when it is known. Used to refresh the companion depth mirror
+    // texture once the render pass that writes this attachment ends (P0-1). Not part of the
+    // equality comparison below, since it is derived from `view`.
+    ImageHelper *image = nullptr;
 };
 
 bool operator==(const PackedRenderPassDepthStencilAttachment &a,

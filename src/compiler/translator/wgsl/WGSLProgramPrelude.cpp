@@ -234,7 +234,23 @@ void WGSLProgramPrelude::outputPrelude(TInfoSinkBase &sink)
 
             sink << "fn " << funcName << "(dest : ptr<" << addressSpace << ", " << destTypeStr.str()
                  << ">, src : " << srcTypeStr.str() << ") -> " << destTypeStr.str() << "  {\n";
-            sink << "  *dest " << GetOperatorString(assigned.first.op) << " src;\n";
+            sink << "  *dest " << GetOperatorString(assigned.first.op) << " ";
+            // As with the plain shift operator, WGSL requires the right operand of "<<=" and ">>="
+            // to be unsigned, while GLSL permits a signed one.
+            const TOperator op = assigned.first.op;
+            if ((op == EOpBitShiftLeftAssign || op == EOpBitShiftRightAssign) &&
+                assigned.first.src.getBasicType() != TBasicType::EbtUInt)
+            {
+                TType unsignedSrc(assigned.first.src);
+                unsignedSrc.setBasicType(TBasicType::EbtUInt);
+                WriteWgslType(sink, unsignedSrc, {});
+                sink << "(src)";
+            }
+            else
+            {
+                sink << "src";
+            }
+            sink << ";\n";
             sink << "  return *dest;\n";
             sink << "}\n";
         };

@@ -90,6 +90,21 @@ gl::ColorF FramebufferWgpu::getClearColorWithCorrectAlpha(const gl::ColorF &clea
     return clearValue;
 }
 
+webgpu::ImageHelper *FramebufferWgpu::getSampleableDepthImage()
+{
+    // P0-1: only a depth *texture* attachment can ever be bound to a GL sampler2D and thus needs a
+    // companion sampling mirror. Depth renderbuffers are never sampled, and returning null for
+    // them keeps the default framebuffer and depth-only FBOs from paying for a mirror pass each
+    // frame.
+    const gl::FramebufferAttachment *depthAttachment = mState.getDepthAttachment();
+    if (depthAttachment == nullptr || depthAttachment->type() != GL_TEXTURE)
+    {
+        return nullptr;
+    }
+    RenderTargetWgpu *depthStencilRt = mRenderTargetCache.getDepthStencil();
+    return depthStencilRt ? depthStencilRt->getImage() : nullptr;
+}
+
 angle::Result FramebufferWgpu::clearImpl(const gl::Context *context,
                                          gl::DrawBufferMask clearColorBuffers,
                                          bool clearDepth,
@@ -188,6 +203,7 @@ angle::Result FramebufferWgpu::clearImpl(const gl::Context *context,
         clearRenderPassDesc.depthStencilAttachment = webgpu::CreateNewClearDepthStencilAttachment(
             clearDepthValue, clearStencilValue,
             mRenderTargetCache.getDepthStencil()->getTextureView(), clearDepth, clearStencil);
+        clearRenderPassDesc.depthStencilAttachment->image = getSampleableDepthImage();
     }
 
     // Attempt to end a render pass if one has already been started.
@@ -369,16 +385,30 @@ angle::Result FramebufferWgpu::readPixels(const gl::Context *context,
         params.reverseRowOrder = !params.reverseRowOrder;
     }
 
-    // Does not handle reading from depth/stencil buffer(s).
-    ASSERT(format != GL_DEPTH_COMPONENT && format != GL_STENCIL_INDEX);
+    // Does not handle reading from depth/stencil buffer(s) into a combined format.
+    ASSERT(format != GL_DEPTH_STENCIL_OES);
 
-    RenderTargetWgpu *readRT = getReadPixelsRenderTarget();
-    uint32_t layer           = readRT->getLayer();
+    // Depth/stencil readback (shadow debug views) has to come from the depth-stencil render target
+    // and, for a combined format, name the aspect explicitly.  A depth-only FBO has no colour
+    // attachment at all, so this also keeps getReadPixelsRenderTarget() from returning null.
+    const bool readDepth   = format == GL_DEPTH_COMPONENT;
+    const bool readStencil = format == GL_STENCIL_INDEX_OES;
+    const WGPUTextureAspect aspect =
+        readDepth     ? WGPUTextureAspect_DepthOnly
+        : readStencil ? WGPUTextureAspect_StencilOnly
+                      : WGPUTextureAspect_All;
+
+    RenderTargetWgpu *readRT =
+        (readDepth || readStencil) ? mRenderTargetCache.getDepthStencil()
+                                   : getReadPixelsRenderTarget();
+    ASSERT(readRT);
+    uint32_t layer = readRT->getLayer();
 
     webgpu::ImageHelper *sourceImageHelper = readRT->getImage();
     ANGLE_UNSAFE_TODO(ANGLE_TRY(
         sourceImageHelper->readPixels(contextWgpu, flippedArea, params, readRT->getLevelIndex(),
-                                      layer, static_cast<uint8_t *>(pixels) + outputSkipBytes)));
+                                      layer, static_cast<uint8_t *>(pixels) + outputSkipBytes,
+                                      aspect)));
 
     return angle::Result::Continue;
 }
@@ -640,6 +670,7 @@ void FramebufferWgpu::updateDepthStencilAttachment(
         mNewRenderPassDesc = webgpu::PackedRenderPassDescriptor();
     }
     mNewRenderPassDesc->depthStencilAttachment = std::move(newRenderPassDepthStencilAttachment);
+    mNewRenderPassDesc->depthStencilAttachment->image = getSampleableDepthImage();
 }
 
 angle::Result FramebufferWgpu::flushOneColorAttachmentUpdate(const gl::Context *context,
@@ -740,6 +771,7 @@ angle::Result FramebufferWgpu::flushDeferredClears(ContextWgpu *contextWgpu)
             mDeferredClears.getDepthValue(), mDeferredClears.getStencilValue(),
             mRenderTargetCache.getDepthStencil()->getTextureView(), !mDeferredClears.hasDepth(),
             !mDeferredClears.hasStencil());
+        clearRenderPassDesc.depthStencilAttachment->image = getSampleableDepthImage();
     }
 
     mCurrentRenderPassDesc = std::move(clearRenderPassDesc);
@@ -796,6 +828,7 @@ angle::Result FramebufferWgpu::startNewRenderPass(ContextWgpu *contextWgpu)
             webgpu::CreateNewDepthStencilAttachment(
                 mRenderTargetCache.getDepthStencil()->getTextureView(), mState.hasDepth(),
                 mState.hasStencil());
+        dsAttachment.image = getSampleableDepthImage();
 
         if (mDeferredClears.hasDepth())
         {

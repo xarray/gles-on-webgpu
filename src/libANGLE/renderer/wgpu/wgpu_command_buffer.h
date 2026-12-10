@@ -124,13 +124,18 @@ struct PushDebugGroupCommand
 
 struct SetBindGroupCommand
 {
+    // The default uniform bind group has at most one dynamic offset per shader stage (vertex and
+    // fragment). Other bind groups pass none.
+    static constexpr uint32_t kMaxDynamicOffsets = 2;
+
     uint32_t groupIndex;
-    uint32_t pad0;
+    uint32_t dynamicOffsetCount;
     union
     {
         WGPUBindGroup bindGroup;
         uint64_t pad1;  // Pad to 64 bits on 32-bit systems
     };
+    uint32_t dynamicOffsets[kMaxDynamicOffsets];
 };
 
 struct SetBlendConstantCommand
@@ -245,7 +250,10 @@ class CommandBuffer
                      uint32_t firstIndex,
                      int32_t baseVertex,
                      uint32_t firstInstance);
-    void setBindGroup(uint32_t groupIndex, BindGroupHandle bindGroup);
+    void setBindGroup(uint32_t groupIndex,
+                      BindGroupHandle bindGroup,
+                      uint32_t dynamicOffsetCount = 0,
+                      const uint32_t *dynamicOffsets = nullptr);
     void setBlendConstant(float r, float g, float b, float a);
     void setPipeline(RenderPipelineHandle pipeline);
     void setScissorRect(uint32_t x, uint32_t y, uint32_t width, uint32_t height);

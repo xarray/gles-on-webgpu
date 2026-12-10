@@ -10,8 +10,11 @@
 #include "libANGLE/renderer/wgpu/ContextWgpu.h"
 #include "common/unsafe_buffers.h"
 
+#include <algorithm>
+
 #include "common/PackedEnums.h"
 #include "common/debug.h"
+#include "common/mathutil.h"
 
 #include "compiler/translator/wgsl/OutputUniformBlocks.h"
 #include "libANGLE/Context.h"
@@ -155,9 +158,59 @@ angle::Result ContextWgpu::flush(webgpu::RenderPassClosureReason closureReason)
         mCurrentCommandEncoder            = nullptr;
 
         wgpu->queueSubmit(getQueue().get(), 1, &commandBuffer.get());
+
+        // The submitted commands have consumed the uniform arena (queue operations execute in
+        // order), so the next frame can start writing at its beginning again.  Programs re-upload
+        // their blocks on the next draw because the upload epoch changes.
+        mDefaultUniformArenaOffset = 0;
+        ++mDefaultUniformUploadEpoch;
     }
 
     return angle::Result::Continue;
+}
+
+angle::Result ContextWgpu::uploadDefaultUniforms(const void *data, size_t size, uint32_t *offsetOut)
+{
+    // WebGPU requires the binding offset of a uniform buffer - the static offset in the bind group
+    // entry plus the dynamic offset - to be a multiple of minUniformBufferOffsetAlignment.
+    const size_t alignment = std::max<size_t>(
+        256, static_cast<size_t>(mDisplay->getLimitsWgpu().minUniformBufferOffsetAlignment));
+    // Grow in 64 KiB steps; one submission's worth of default uniforms is normally far smaller.
+    const size_t kMinimumSize = 64 * 1024;
+
+    if (!mDefaultUniformArena)
+    {
+        mDefaultUniformArena = std::make_unique<webgpu::BufferHelper>();
+    }
+
+    const size_t alignedSize = rx::roundUp(size, alignment);
+    if (!mDefaultUniformArena->valid() ||
+        mDefaultUniformArenaOffset + alignedSize > mDefaultUniformArenaSize)
+    {
+        const size_t newSize = rx::roundUp(
+            std::max(kMinimumSize, mDefaultUniformArenaOffset + alignedSize), kMinimumSize);
+        // Programs that still hold a bind group for the old buffer keep it (and the buffer) alive
+        // through the command buffer until their recorded commands are submitted.
+        mDefaultUniformArena->reset();
+        ANGLE_TRY(mDefaultUniformArena->initBuffer(
+            getProcs(), getDevice(), newSize,
+            WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst, webgpu::MapAtCreation::No));
+        mDefaultUniformArenaSize   = newSize;
+        mDefaultUniformArenaOffset = 0;
+        ++mDefaultUniformBufferEpoch;
+    }
+
+    getProcs()->queueWriteBuffer(getQueue().get(), mDefaultUniformArena->getBuffer().get(),
+                                 mDefaultUniformArenaOffset, data, size);
+    *offsetOut = static_cast<uint32_t>(mDefaultUniformArenaOffset);
+    mDefaultUniformArenaOffset += alignedSize;
+
+    return angle::Result::Continue;
+}
+
+WGPUBuffer ContextWgpu::getDefaultUniformArenaBuffer() const
+{
+    return mDefaultUniformArena ? mDefaultUniformArena->getBuffer().get() : nullptr;
 }
 
 void ContextWgpu::setColorAttachmentFormat(size_t colorIndex, WGPUTextureFormat format)
@@ -1582,8 +1635,12 @@ angle::Result ContextWgpu::handleDirtyBindGroups(DirtyBits::Iterator *dirtyBitsI
 {
     ProgramExecutableWgpu *executableWgpu = webgpu::GetImpl(mState.getProgramExecutable());
     webgpu::BindGroupHandle defaultUniformBindGroup;
-    ANGLE_TRY(executableWgpu->updateUniformsAndGetBindGroup(this, &defaultUniformBindGroup));
-    mCommandBuffer.setBindGroup(sh::kDefaultUniformBlockBindGroup, defaultUniformBindGroup);
+    uint32_t dynamicOffsetCount   = 0;
+    const uint32_t *dynamicOffsets = nullptr;
+    ANGLE_TRY(executableWgpu->updateUniformsAndGetBindGroup(
+        this, &defaultUniformBindGroup, &dynamicOffsetCount, &dynamicOffsets));
+    mCommandBuffer.setBindGroup(sh::kDefaultUniformBlockBindGroup, defaultUniformBindGroup,
+                                dynamicOffsetCount, dynamicOffsets);
 
     webgpu::BindGroupHandle samplerAndTextureBindGroup;
     ANGLE_TRY(executableWgpu->getSamplerAndTextureBindGroup(this, &samplerAndTextureBindGroup));

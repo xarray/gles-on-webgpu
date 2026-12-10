@@ -181,6 +181,9 @@ display with a pbuffer, renders, and reads the result back.
   `textureLod` over a mip chain.
 * `blit` — `glBlitFramebuffer` for a 1:1 copy, a scaled nearest blit and an
   RGBA8 → RGBA16F blit.
+* `uniform_arena` — two programs of different uniform block sizes interleaved
+  over three frames, which pins down the shared uniform arena and its dynamic
+  offsets.
 * `deferred_offscreen` — the offscreen deferred example below, run as a
   regression test.
 
@@ -290,6 +293,39 @@ The build mirrors ANGLE's GN configuration for the WebGPU-only case:
   translator emits WGSL, so no Rust toolchain is required.
 * The default EGL/GLES entry points are compiled in, so a statically linked binary
   can call `egl*` / `gl*` directly without an EGL loader.
+
+## Limits to plan for
+
+These are WebGPU restrictions rather than missing work, so they will not change;
+[CAPABILITIES.md](CAPABILITIES.md) has the full matrix. An application ported
+onto this backend has to account for them:
+
+* **No multisampling.** WebGPU can allocate a multisampled texture but cannot
+  sample it, copy it, or resolve a multisampled depth attachment. `GL_MAX_SAMPLES`
+  is therefore 1 and `glRenderbufferStorageMultisample()` with more than one
+  sample fails with `GL_INVALID_OPERATION`. Ask the viewer for 0 samples.
+* **Depth textures are sampled through an `rgba16float` mirror.** A `sampler2D`
+  bound to a depth texture returns the raw depth in `.r`, but at 16-bit precision
+  and with one extra full-screen pass per depth-textured FBO per frame. Good
+  enough to reconstruct positions, not for exact depth comparisons.
+* **No sampler arrays and no comparison ("shadow") samplers.**
+  `sampler2DShadow` / `GL_COMPARE_REF_TO_TEXTURE` and `sampler2D ShadowMap[4]`
+  are unsupported: declare separate plain `sampler2D` uniforms (`ShadowMap0..3`)
+  and compare in the shader, as osgVerse does.
+* **No anisotropic filtering.** `GL_EXT_texture_filter_anisotropic` is not
+  advertised, so `GL_TEXTURE_MAX_ANISOTROPY_EXT` is an `INVALID_ENUM`.
+* **`glBlitFramebuffer` for depth/stencil only with identical size and format.**
+  Use `glReadPixels(GL_DEPTH_COMPONENT)` — supported — for shadow and debug
+  views.
+* **An incomplete texture aborts the draw** (logged) instead of sampling.
+* **`GL_TRIANGLE_FAN` draws are dropped**, and `GL_FRONT_AND_BACK` culls nothing.
+* **Transform feedback, queries, fences, sync and compute are no-ops**: queries
+  return 0, sync objects are always signalled.
+* **Uniform updates go through a shared arena.** A uniform change costs one
+  `queueWriteBuffer` into a per-context buffer and a dynamic offset, not a new
+  WebGPU object; the remaining per-frame costs are a staging buffer per
+  uncompressed texture upload and one depth-mirror pass per depth-textured FBO
+  (the P2 items in [TODO_DEFERRED_PIPELINE.md](TODO_DEFERRED_PIPELINE.md)).
 
 ## Roadmap
 

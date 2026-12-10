@@ -138,11 +138,23 @@ void CommandBuffer::drawIndexed(uint32_t indexCount,
     drawIndexedCommand->firstInstance      = firstInstance;
 }
 
-void CommandBuffer::setBindGroup(uint32_t groupIndex, BindGroupHandle bindGroup)
+void CommandBuffer::setBindGroup(uint32_t groupIndex,
+                                BindGroupHandle bindGroup,
+                                uint32_t dynamicOffsetCount,
+                                const uint32_t *dynamicOffsets)
 {
+    ASSERT(dynamicOffsetCount <= SetBindGroupCommand::kMaxDynamicOffsets);
+    ASSERT(dynamicOffsetCount == 0 || dynamicOffsets != nullptr);
+
     SetBindGroupCommand *setBindGroupCommand = initCommand<CommandID::SetBindGroup>();
     setBindGroupCommand->groupIndex          = groupIndex;
+    setBindGroupCommand->dynamicOffsetCount  = dynamicOffsetCount;
     setBindGroupCommand->bindGroup = GetReferencedObject(mState.referencedBindGroups, bindGroup);
+    for (uint32_t index = 0; index < SetBindGroupCommand::kMaxDynamicOffsets; ++index)
+    {
+        setBindGroupCommand->dynamicOffsets[index] =
+            index < dynamicOffsetCount ? dynamicOffsets[index] : 0;
+    }
 }
 
 void CommandBuffer::setBlendConstant(float r, float g, float b, float a)
@@ -295,9 +307,10 @@ void CommandBuffer::recordCommands(const DawnProcTable *wgpu, RenderPassEncoderH
                     {
                         ANGLE_LOG(INFO) << "Recording SetBindGroup: " << setBindGroupCommand;
                     }
-                    wgpu->renderPassEncoderSetBindGroup(encoder.get(),
-                                                        setBindGroupCommand.groupIndex,
-                                                        setBindGroupCommand.bindGroup, 0, nullptr);
+                    wgpu->renderPassEncoderSetBindGroup(
+                        encoder.get(), setBindGroupCommand.groupIndex,
+                        setBindGroupCommand.bindGroup, setBindGroupCommand.dynamicOffsetCount,
+                        setBindGroupCommand.dynamicOffsets);
                     break;
                 }
 

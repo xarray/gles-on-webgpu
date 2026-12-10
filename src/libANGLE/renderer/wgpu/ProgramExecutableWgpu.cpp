@@ -46,45 +46,48 @@ void ProgramExecutableWgpu::destroy(const gl::Context *context) {}
 
 angle::Result ProgramExecutableWgpu::updateUniformsAndGetBindGroup(
     ContextWgpu *contextWgpu,
-    webgpu::BindGroupHandle *outBindGroup)
+    webgpu::BindGroupHandle *outBindGroup,
+    uint32_t *outDynamicOffsetCount,
+    const uint32_t **outDynamicOffsets)
 {
-    if (mDefaultUniformBlocksDirty.any())
+    const DawnProcTable *wgpu = webgpu::GetProcs(contextWgpu);
+
+    // The per-stage default uniform blocks are bump-allocated into one arena owned by the context
+    // and the bind group only refers to that buffer at a static offset of 0; each draw carries the
+    // block offsets as dynamic offsets.  A uniform change therefore costs one queueWriteBuffer and
+    // no new WebGPU object in the steady state, instead of creating, mapping and destroying a
+    // buffer (anglebug 376553328).
+    //
+    // The arena is reset after every submit, so the blocks have to be written again even when the
+    // GL uniforms did not change.
+    if (mDefaultUniformBlocksDirty.any() ||
+        mDefaultUniformUploadEpoch != contextWgpu->getDefaultUniformUploadEpoch())
     {
-        const DawnProcTable *wgpu = webgpu::GetProcs(contextWgpu);
-
-        // TODO(anglebug.com/376553328): this creates an entire new buffer every time a single
-        // uniform changes, and the old ones are just garbage collected. This should be optimized.
-        webgpu::BufferHelper defaultUniformBuffer;
-
-        gl::ShaderMap<uint64_t> offsets =
-            {};  // offset in the GPU-side buffer of each shader stage's uniform data.
-        size_t requiredSpace;
-
-        angle::CheckedNumeric<size_t> requiredSpaceChecked =
-            calcUniformUpdateRequiredSpace(contextWgpu, &offsets);
-        if (!requiredSpaceChecked.AssignIfValid(&requiredSpace))
-        {
-            return angle::Result::Stop;
-        }
-
-        ANGLE_TRY(defaultUniformBuffer.initBuffer(wgpu, contextWgpu->getDevice(), requiredSpace,
-                                                  WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst,
-                                                  webgpu::MapAtCreation::Yes));
-
-        ASSERT(defaultUniformBuffer.valid());
-
-        // Copy all of the CPU-side data into this buffer which will be visible to the GPU after it
-        // is unmapped here on the CPU.
-        uint8_t *bufferData = defaultUniformBuffer.getMapWritePointer(0, requiredSpace);
+        mDefaultUniformDynamicOffsetCount = 0;
         for (gl::ShaderType shaderType : mExecutable->getLinkedShaderStages())
         {
             const angle::MemoryBuffer &uniformData = mDefaultUniformBlocks[shaderType]->uniformData;
-            ANGLE_UNSAFE_TODO(
-                memcpy(&bufferData[offsets[shaderType]], uniformData.data(), uniformData.size()));
+            if (uniformData.size() == 0)
+            {
+                continue;
+            }
+            // Only vertex and fragment stages exist in this backend, which is exactly the number of
+            // dynamic offsets the default bind group layout can have.
+            ASSERT(mDefaultUniformDynamicOffsetCount < kMaxDynamicOffsets);
+            ANGLE_TRY(contextWgpu->uploadDefaultUniforms(
+                uniformData.data(), uniformData.size(),
+                &mDefaultUniformDynamicOffsets[mDefaultUniformDynamicOffsetCount]));
+            ++mDefaultUniformDynamicOffsetCount;
             mDefaultUniformBlocksDirty.reset(shaderType);
         }
-        ANGLE_TRY(defaultUniformBuffer.unmap());
 
+        mDefaultUniformUploadEpoch = contextWgpu->getDefaultUniformUploadEpoch();
+    }
+
+    // The bind group itself only changes when the arena buffer is recreated underneath it.
+    if (!mDefaultBindGroup ||
+        mDefaultUniformBufferEpoch != contextWgpu->getDefaultUniformBufferEpoch())
+    {
         // Create the BindGroupEntries
         std::vector<WGPUBindGroupEntry> bindings;
         auto addBindingToGroupIfNecessary = [&](uint32_t bindingIndex, gl::ShaderType shaderType) {
@@ -92,15 +95,15 @@ angle::Result ProgramExecutableWgpu::updateUniformsAndGetBindGroup(
             {
                 WGPUBindGroupEntry bindGroupEntry = WGPU_BIND_GROUP_ENTRY_INIT;
                 bindGroupEntry.binding = bindingIndex;
-                bindGroupEntry.buffer             = defaultUniformBuffer.getBuffer().get();
-                bindGroupEntry.offset  = offsets[shaderType];
-                bindGroupEntry.size    = mDefaultUniformBlocks[shaderType]->uniformData.size();
+                // The block offset is the dynamic offset supplied with the draw call.
+                bindGroupEntry.buffer = contextWgpu->getDefaultUniformArenaBuffer();
+                bindGroupEntry.offset = 0;
+                bindGroupEntry.size   = mDefaultUniformBlocks[shaderType]->uniformData.size();
                 bindings.push_back(bindGroupEntry);
             }
         };
 
         // Add the BindGroupEntry for the default blocks of both the vertex and fragment shaders.
-        // They will use the same buffer with a different offset.
         addBindingToGroupIfNecessary(sh::kDefaultVertexUniformBlockBinding, gl::ShaderType::Vertex);
         addBindingToGroupIfNecessary(sh::kDefaultFragmentUniformBlockBinding,
                                      gl::ShaderType::Fragment);
@@ -112,10 +115,13 @@ angle::Result ProgramExecutableWgpu::updateUniformsAndGetBindGroup(
         bindGroupDesc.entries    = bindings.data();
         mDefaultBindGroup        = webgpu::BindGroupHandle::Acquire(
             wgpu, wgpu->deviceCreateBindGroup(contextWgpu->getDevice().get(), &bindGroupDesc));
+        mDefaultUniformBufferEpoch = contextWgpu->getDefaultUniformBufferEpoch();
     }
 
     ASSERT(mDefaultBindGroup);
-    *outBindGroup = mDefaultBindGroup;
+    *outBindGroup          = mDefaultBindGroup;
+    *outDynamicOffsetCount = mDefaultUniformDynamicOffsetCount;
+    *outDynamicOffsets     = mDefaultUniformDynamicOffsets;
 
     return angle::Result::Continue;
 }
@@ -238,32 +244,6 @@ angle::Result ProgramExecutableWgpu::getSamplerAndTextureBindGroup(
     *outBindGroup = mSamplersAndTexturesBindGroup;
 
     return angle::Result::Continue;
-}
-
-angle::CheckedNumeric<size_t> ProgramExecutableWgpu::getDefaultUniformAlignedSize(
-    ContextWgpu *context,
-    gl::ShaderType shaderType) const
-{
-    size_t alignment = angle::base::checked_cast<size_t>(
-        context->getDisplay()->getLimitsWgpu().minUniformBufferOffsetAlignment);
-    return CheckedRoundUp(mDefaultUniformBlocks[shaderType]->uniformData.size(), alignment);
-}
-
-angle::CheckedNumeric<size_t> ProgramExecutableWgpu::calcUniformUpdateRequiredSpace(
-    ContextWgpu *context,
-    gl::ShaderMap<uint64_t> *uniformOffsets) const
-{
-    angle::CheckedNumeric<size_t> requiredSpace = 0;
-    for (gl::ShaderType shaderType : mExecutable->getLinkedShaderStages())
-    {
-        (*uniformOffsets)[shaderType] = requiredSpace.ValueOrDie();
-        requiredSpace += getDefaultUniformAlignedSize(context, shaderType);
-        if (!requiredSpace.IsValid())
-        {
-            break;
-        }
-    }
-    return requiredSpace;
 }
 
 angle::Result ProgramExecutableWgpu::resizeUniformBlockMemory(
@@ -519,6 +499,9 @@ void ProgramExecutableWgpu::genBindingLayoutIfNecessary(ContextWgpu *context)
             bindGroupLayoutEntry.visibility               = wgpuVisibility;
             bindGroupLayoutEntry.binding                  = bindingIndex;
             bindGroupLayoutEntry.buffer.type              = WGPUBufferBindingType_Uniform;
+            // The block lives in ContextWgpu's shared uniform arena; its offset changes per draw,
+            // so it is supplied as a dynamic offset and the bind group entry keeps offset 0.
+            bindGroupLayoutEntry.buffer.hasDynamicOffset  = true;
             // By setting a `minBindingSize`, some validation is pushed from every draw call to
             // pipeline creation time.
             bindGroupLayoutEntry.buffer.minBindingSize =

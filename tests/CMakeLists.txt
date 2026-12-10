@@ -39,8 +39,12 @@ add_executable(gles-on-webgpu-blit blit_test.cpp)
 target_link_libraries(gles-on-webgpu-blit PRIVATE gles-on-webgpu)
 add_test(NAME blit COMMAND gles-on-webgpu-blit)
 
+add_executable(gles-on-webgpu-uniform-arena uniform_arena_test.cpp)
+target_link_libraries(gles-on-webgpu-uniform-arena PRIVATE gles-on-webgpu)
+add_test(NAME uniform_arena COMMAND gles-on-webgpu-uniform-arena)
+
 if(GLES_ON_WEBGPU_VULKAN_ICD)
     set_tests_properties(offscreen_clear textured_quad mrt_gbuffer depth_sample shadow_depth_only
-        uniform_array mipmap_sampler blit PROPERTIES
+        uniform_array mipmap_sampler blit uniform_arena PROPERTIES
         ENVIRONMENT "VK_ICD_FILENAMES=${GLES_ON_WEBGPU_VULKAN_ICD}")
 endif()

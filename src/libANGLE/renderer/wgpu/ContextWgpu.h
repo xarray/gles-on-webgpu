@@ -12,6 +12,8 @@
 
 #include <webgpu/webgpu.h>
 
+#include <memory>
+
 #include "image_util/loadimage.h"
 #include "libANGLE/renderer/ContextImpl.h"
 #include "libANGLE/renderer/wgpu/DisplayWgpu.h"
@@ -24,6 +26,11 @@
 
 namespace rx
 {
+
+namespace webgpu
+{
+class BufferHelper;
+}  // namespace webgpu
 
 class ContextWgpu : public ContextImpl
 {
@@ -342,6 +349,18 @@ class ContextWgpu : public ContextImpl
     webgpu::UtilsWgpu *getUtils() { return &mUtils; }
     webgpu::CommandBuffer &getCommandBuffer() { return mCommandBuffer; }
 
+    // Default-uniform arena.  Programs bump-allocate their per-stage uniform blocks here and bind
+    // them with dynamic offsets instead of creating a buffer for every uniform change.  The buffer
+    // is only reset after a submit (the queue has consumed the data by then), so it grows to the
+    // largest amount of uniform data a single submission needs.
+    angle::Result uploadDefaultUniforms(const void *data, size_t size, uint32_t *offsetOut);
+    WGPUBuffer getDefaultUniformArenaBuffer() const;
+    // Bumped when the arena buffer is recreated, so cached bind groups can be rebuilt.
+    uint32_t getDefaultUniformBufferEpoch() const { return mDefaultUniformBufferEpoch; }
+    // Bumped when the arena contents are discarded, so programs re-upload their blocks even when
+    // the GL uniforms did not change.
+    uint32_t getDefaultUniformUploadEpoch() const { return mDefaultUniformUploadEpoch; }
+
   private:
     // Dirty bits.
     enum DirtyBitType : size_t
@@ -443,6 +462,15 @@ class ContextWgpu : public ContextImpl
     // Holds the most recent driver uniforms BindGroup. Note there may be others in the
     // command buffer.
     webgpu::BindGroupHandle mDriverUniformsBindGroup;
+
+    // See uploadDefaultUniforms().
+    // <memory> and the indirection: wgpu_helpers.h and this header include each other, so a
+    // BufferHelper member cannot be declared by value here.
+    std::unique_ptr<webgpu::BufferHelper> mDefaultUniformArena;
+    size_t mDefaultUniformArenaSize         = 0;
+    size_t mDefaultUniformArenaOffset       = 0;
+    uint32_t mDefaultUniformBufferEpoch     = 0;
+    uint32_t mDefaultUniformUploadEpoch     = 0;
 
     webgpu::UtilsWgpu mUtils;
 };

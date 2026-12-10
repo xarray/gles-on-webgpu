@@ -165,10 +165,11 @@ assuming GL semantics.
   direct copy only; a depth blit with a different size or format hits
   `UNIMPLEMENTED()`.
 * Textures need `WGPUTextureUsage_TextureBinding` to be sampled and
-  `CopySrc` to be read back. Texture objects get both plus
-  `RenderAttachment` (`TextureWgpu::initializeImageImpl`); renderbuffers get a
-  different set (`RenderbufferWgpu::setStorageMultisample`), which is why a
-  renderbuffer is not readable with `glReadPixels`.
+  `CopySrc` to be read back. Texture objects get both plus `RenderAttachment`
+  (`TextureWgpu::initializeImageImpl`); renderbuffers get the same set
+  (`RenderbufferWgpu::setStorageMultisample`), so they are readable too. Only a
+  depth *texture* attachment ever gets a sampling mirror; a depth renderbuffer
+  never does.
 
 ## 6. WGSL translator notes
 
@@ -205,6 +206,28 @@ assuming GL semantics.
 * A GL attribute's WebGPU slot is its **rank among the enabled attributes**, not
   its GL index (`RenderPipelineDesc::createPipeline` walks them in ascending
   order). `handleDirtyVertexBuffers` has to bind them in the same order.
+
+### Default-uniform arena
+
+`ProgramExecutableWgpu::updateUniformsAndGetBindGroup()` no longer allocates a
+buffer per uniform change. The per-stage blocks are bump-allocated into one
+buffer per context (`ContextWgpu::uploadDefaultUniforms`) and bound with dynamic
+offsets; the bind group only refers to the buffer at offset 0. Three invariants
+keep this correct, and breaking any of them shows up as draws reading another
+program's uniforms:
+
+* the arena offset is reset **only after a submit** (`ContextWgpu::flush`), never
+  while commands are still pending — the `upload`/`buffer` epochs exist for this;
+* a program re-uploads its blocks whenever `getDefaultUniformUploadEpoch()`
+  changes, even if the GL uniforms did not (`mDefaultUniformBlocksDirty` alone is
+  not enough);
+* a program rebuilds its bind group whenever `getDefaultUniformBufferEpoch()`
+  changes, i.e. when the arena buffer was recreated because it grew. Old bind
+  groups stay valid because the command buffer keeps them (and their buffer)
+  alive until the recorded commands are submitted.
+
+`uniform_arena` is the regression test: two programs of different block sizes,
+eight interleaved draws into scissor bands, three frames, each frame read back.
 
 ## 8. Environment quirks
 
@@ -245,21 +268,25 @@ rebuilds world positions). It renders into an EGL pbuffer and writes a PPM.
 Done and covered by tests: half-float/MRT G-Buffers (P0-2, P0-3), depth sampling
 through the mirror (P0-1), depth-only passes and depth readback (P0-4), default
 block uniform arrays, mipmap `textureLod`, shader info logs, and scaled /
-cross-format `glBlitFramebuffer` (P1).
+cross-format `glBlitFramebuffer` (P1). The per-item table is in
+[TODO_DEFERRED_PIPELINE.md](TODO_DEFERRED_PIPELINE.md).
 
-Remaining, by design rather than accident:
+Still open, and where it is tracked:
 
-* **MSAA** — not implementable meaningfully (section 5); capabilities now say so.
-  A 4x renderbuffer request gets `GL_INVALID_OPERATION` instead of a broken
-  device.
-* **Depth/stencil blit with mismatched size or format** — `UNIMPLEMENTED()`.
-* **Sampler arrays / shadow samplers** — `sampler2DShadow` and
-  `sampler2D ShadowMap[4]` are not implemented (`ProgramExecutableWgpu`).
-* **P2 performance** — `updateUniformsAndGetBindGroup()` still allocates one
-  uniform buffer and one bind group per uniform change (anglebug 376553328); a
-  ring buffer with dynamic offsets is the intended fix. Uncompressed texture
-  uploads still use one staging buffer per update. Both are correctness-neutral
-  and were left for when the image is known good.
+* **P2 performance** — the default-uniform churn is gone (see the arena notes in
+  section 7), but uncompressed texture uploads still use one staging buffer per
+  update, and the depth mirror pass runs for every depth-textured FBO even when
+  the texture is never sampled. Both correctness-neutral, both in the TODO.
+* **P3 optional features** — comparison ("shadow") samplers and arrays of
+  samplers; see the TODO.
+* **P4 small GLES gaps** — `GL_TRIANGLE_FAN`, `GL_FRONT_AND_BACK` culling,
+  `GL_CONSTANT_ALPHA`, `RenderbufferWgpu::initializeContents`, `glCopyTexImage`
+  self-copy, default vertex attributes, indirect/multi-draw; see the TODO.
+* **Not planned at all** — MSAA, depth/stencil blits with a different size or
+  format, the mirror's 16-bit precision, anisotropy, incomplete textures. These
+  are WebGPU limits and are declared for applications in
+  [README.md § Limits to plan for](README.md#limits-to-plan-for); do not "fix"
+  them without checking section 5 first.
 
 Keep [CAPABILITIES.md](CAPABILITIES.md) in sync with behaviour: it is the
 document the rest of the project trusts.

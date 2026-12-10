@@ -32,7 +32,9 @@ class ProgramExecutableWgpu : public ProgramExecutableImpl
     void destroy(const gl::Context *context) override;
 
     angle::Result updateUniformsAndGetBindGroup(ContextWgpu *context,
-                                                webgpu::BindGroupHandle *outBindGroup);
+                                                webgpu::BindGroupHandle *outBindGroup,
+                                                uint32_t *outDynamicOffsetCount,
+                                                const uint32_t **outDynamicOffsets);
     angle::Result getSamplerAndTextureBindGroup(ContextWgpu *contextWgpu,
                                                 webgpu::BindGroupHandle *outBindGroup);
 
@@ -108,11 +110,6 @@ class ProgramExecutableWgpu : public ProgramExecutableImpl
                                     webgpu::RenderPipelineHandle *pipelineOut);
 
   private:
-    angle::CheckedNumeric<size_t> getDefaultUniformAlignedSize(ContextWgpu *context,
-                                                               gl::ShaderType shaderType) const;
-    angle::CheckedNumeric<size_t> calcUniformUpdateRequiredSpace(
-        ContextWgpu *context,
-        gl::ShaderMap<uint64_t> *uniformOffsets) const;
     // The layout of the resource bind groups (numbering for buffers, textures, samplers) can be
     // determined once the program is linked, and should be passed in pipeline creation. Fills in
     // `mPipelineLayout` and `mDefaultBindGroupLayout` if they haven't been already.
@@ -127,6 +124,13 @@ class ProgramExecutableWgpu : public ProgramExecutableImpl
     webgpu::BindGroupLayoutHandle mDefaultBindGroupLayout;
     // Holds the most recent BindGroup. Note there may be others in the command buffer.
     webgpu::BindGroupHandle mDefaultBindGroup;
+    // Offsets of the per-stage default uniform blocks inside ContextWgpu's uniform arena, in bind
+    // group layout order (vertex first, then fragment), and the epochs they were computed against.
+    static constexpr uint32_t kMaxDynamicOffsets = 2;
+    uint32_t mDefaultUniformDynamicOffsets[kMaxDynamicOffsets] = {0, 0};
+    uint32_t mDefaultUniformDynamicOffsetCount                 = 0;
+    uint32_t mDefaultUniformUploadEpoch                        = 0;
+    uint32_t mDefaultUniformBufferEpoch                        = 0;
 
     // Holds layout info for basic GL uniforms, which needs to be laid out in a buffer for WGSL
     // similarly to a UBO.

@@ -18,29 +18,13 @@
 	path = thirdparty/vulkan-headers
 	url = https://github.com/KhronosGroup/Vulkan-Headers
 	ignore = all
-[submodule "thirdparty/vulkan-loader"]
-	path = thirdparty/vulkan-loader
-	url = https://github.com/KhronosGroup/Vulkan-Loader
-	ignore = all
 [submodule "thirdparty/vulkan-utility-libraries"]
 	path = thirdparty/vulkan-utility-libraries
 	url = https://github.com/KhronosGroup/Vulkan-Utility-Libraries
 	ignore = all
-[submodule "thirdparty/glslang"]
-	path = thirdparty/glslang
-	url = https://github.com/KhronosGroup/glslang
-	ignore = all
-[submodule "thirdparty/googletest"]
-	path = thirdparty/googletest
-	url = https://github.com/google/googletest
-	ignore = all
 [submodule "thirdparty/EGL-Registry"]
 	path = thirdparty/EGL-Registry
 	url = https://github.com/KhronosGroup/EGL-Registry
-	ignore = all
-[submodule "thirdparty/OpenGL-Registry"]
-	path = thirdparty/OpenGL-Registry
-	url = https://github.com/KhronosGroup/OpenGL-Registry
 	ignore = all
 [submodule "thirdparty/zlib"]
 	path = thirdparty/zlib

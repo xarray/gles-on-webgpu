@@ -14,7 +14,7 @@
 # thirdparty/.
 #
 # Usage:
-#   git submodule update --init --recursive
+#   git submodule update --init
 #   cmake -S . -B out
 #   cmake --build out -j
 #   ctest --test-dir out
@@ -133,7 +133,7 @@ endif()
 if(GLES_ON_WEBGPU_BUILD_DAWN AND NOT EXISTS "${DAWN_DIR}/CMakeLists.txt")
     message(FATAL_ERROR
         "Dawn was not found at ${DAWN_DIR}. Run:\n"
-        "  git submodule update --init --recursive\n"
+        "  git submodule update --init\n"
         "or pass -DDAWN_DIR=/path/to/dawn / -DGLES_ON_WEBGPU_BUILD_DAWN=OFF.")
 endif()
 

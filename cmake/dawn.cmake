@@ -81,6 +81,12 @@ set(TINT_BUILD_GLSL_VALIDATOR OFF CACHE BOOL "" FORCE)
 # --- Dependency locations (this project's thirdparty/ submodules) ------------
 # ANGLE normally overrides these via build_overrides/dawn.gni; here the same
 # sources live under thirdparty/ as git submodules.
+#
+# Only the dependencies this Dawn configuration actually adds_subdirectory's are
+# listed: Vulkan + Null backends, no Dawn/Tint tests, no OpenGL backend, and the
+# GLSL validator and command line tools disabled, so Dawn never looks at
+# googletest, OpenGL-Registry, vulkan-loader or glslang (its defaults point at
+# the unused copies under thirdparty/dawn/third_party, which are never fetched).
 set(_dawn_tp "${ANGLE_DIR}/thirdparty")
 
 set(DAWN_ABSEIL_DIR              "${_dawn_tp}/abseil-cpp")
@@ -88,13 +94,9 @@ set(DAWN_JINJA2_DIR              "${_dawn_tp}/jinja2")
 set(DAWN_MARKUPSAFE_DIR          "${_dawn_tp}/jinja2")
 set(DAWN_SPIRV_TOOLS_DIR         "${_dawn_tp}/spirv-tools")
 set(DAWN_SPIRV_HEADERS_DIR       "${_dawn_tp}/spirv-headers")
-set(DAWN_GLSLANG_DIR             "${_dawn_tp}/glslang")
 set(DAWN_VULKAN_HEADERS_DIR      "${_dawn_tp}/vulkan-headers")
-set(DAWN_VULKAN_LOADER_DIR       "${_dawn_tp}/vulkan-loader")
 set(DAWN_VULKAN_UTILITY_LIBRARIES_DIR "${_dawn_tp}/vulkan-utility-libraries")
-set(DAWN_GOOGLETEST_DIR          "${_dawn_tp}/googletest")
 set(DAWN_EGL_REGISTRY_DIR        "${_dawn_tp}/EGL-Registry")
-set(DAWN_OPENGL_REGISTRY_DIR     "${_dawn_tp}/OpenGL-Registry")
 
 foreach(_pair
         "DAWN_ABSEIL_DIR"
@@ -102,15 +104,14 @@ foreach(_pair
         "DAWN_MARKUPSAFE_DIR"
         "DAWN_SPIRV_TOOLS_DIR"
         "DAWN_SPIRV_HEADERS_DIR"
-        "DAWN_GLSLANG_DIR"
         "DAWN_VULKAN_HEADERS_DIR"
-        "DAWN_VULKAN_LOADER_DIR"
-        "DAWN_VULKAN_UTILITY_LIBRARIES_DIR")
+        "DAWN_VULKAN_UTILITY_LIBRARIES_DIR"
+        "DAWN_EGL_REGISTRY_DIR")
     if(NOT EXISTS "${${_pair}}")
         message(FATAL_ERROR
             "Dawn dependency directory for ${_pair} is missing: ${${_pair}}\n"
             "Make sure this project's submodules are populated "
-            "(git submodule update --init --recursive).")
+            "(git submodule update --init)")
     endif()
 endforeach()
 

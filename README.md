@@ -48,9 +48,15 @@ Managed as git submodules under `thirdparty/`:
 
 | Submodule | Used by |
 | --- | --- |
-| `dawn` | The WebGPU implementation |
-| `abseil-cpp`, `spirv-tools`, `spirv-headers`, `vulkan-headers`, `vulkan-loader`, `vulkan-utility-libraries`, `glslang`, `jinja2`, `googletest`, `EGL-Registry`, `OpenGL-Registry` | Dawn |
-| `zlib` | ANGLE's shader-program blob cache compression |
+| `dawn` | The WebGPU implementation (native build only) |
+| `abseil-cpp`, `spirv-tools`, `spirv-headers`, `vulkan-headers`, `vulkan-utility-libraries`, `jinja2`, `EGL-Registry` | Dawn (native build only) |
+| `zlib` | ANGLE's shader-program blob cache compression (both builds) |
+
+Only these are listed because only these are actually built: the Dawn
+configuration here is Vulkan + Null, with no Dawn/Tint tests, no OpenGL backend
+and no Tint GLSL validator or command line tools, so Dawn never references
+googletest, OpenGL-Registry, vulkan-loader or glslang (its defaults for those
+would point at uninitialised copies under `thirdparty/dawn/third_party/`).
 
 Fetch them with:
 
@@ -72,9 +78,10 @@ they are Chromium-patched copies or the Dawn project itself (`zlib` in particula
 ships `google/compression_utils_portable.cc`, which upstream `madler/zlib` does
 not have) — and stay on their original hosts.
 
-(Only the native build needs these. The wasm build takes its WebGPU
+(Only the native build needs these except `zlib`. The wasm build takes its WebGPU
 implementation from the browser through Emscripten's `emdawnwebgpu` port, so it
-does not build Dawn at all - see [WebAssembly (Emscripten)](#webassembly-emscripten).)
+does not build Dawn at all - see
+[WebAssembly (Emscripten)](#webassembly-emscripten).)
 
 GLFW is **not** vendored: the example uses the system GLFW (`libglfw3-dev`) via
 pkg-config. If you prefer to vendor it, put a GLFW checkout in `thirdparty/glfw`

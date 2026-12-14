@@ -187,6 +187,21 @@ function(angle_portable_source rel_path out_var)
                 "    std::vector<WGPUFeatureName> requiredFeatures;  // empty for now"
                 "    std::vector<WGPUFeatureName> requiredFeatures;\n    if (wgpuAdapterHasFeature(mAdapter.get(), WGPUFeatureName_TextureCompressionBC))\n    {\n        requiredFeatures.push_back(WGPUFeatureName_TextureCompressionBC);\n    }"
                 _patched "${_patched}")
+
+            # The backend blocks on every shader-module compilation and on every
+            # error-scope pop (CreateWGPUShaderModuleTask / PopScope). Under
+            # Emscripten each of those is an Asyncify suspension point, and a
+            # suspension in the middle of a frame moves the rest of the frame into
+            # the next JavaScript task, where the canvas texture the frame was
+            # drawing into has already been destroyed ("Destroyed texture used in
+            # a submit"). A lazily compiled shader variant is enough to make the
+            # picture flicker. avoidWaitAny is the flag ANGLE keeps for embedders
+            # that cannot block: with it the shader-compilation and error-scope
+            # results are reported asynchronously instead of being waited on.
+            angle_patched_source("${rel_path}"
+                "    ANGLE_FEATURE_CONDITION((&mFeatures), avoidWaitAny, false);"
+                "    ANGLE_FEATURE_CONDITION((&mFeatures), avoidWaitAny, true);"
+                _patched "${_patched}")
         endif()
 
         set(${out_var} "${_patched}" PARENT_SCOPE)
@@ -219,10 +234,10 @@ function(angle_portable_source rel_path out_var)
         #
         # initializeImpl() deliberately does not take a texture: the one it could
         # take belongs to the task that initialized EGL, and that task can be
-        # split by an Asyncify suspension (shader compilation waits), after which
-        # the browser has already destroyed it. Commands recorded against it would
-        # then be submitted against a dead texture ("Destroyed texture used in a
-        # submit"). The first frame acquires its own, inside its own task.
+        # split by an Asyncify suspension, after which the browser has already
+        # destroyed it. Commands recorded against it would then be submitted
+        # against a dead texture ("Destroyed texture used in a submit"). The first
+        # frame acquires its own, inside its own task.
         angle_patched_source("${rel_path}"
             "    ANGLE_TRY(configureSurface(display, size));\n    ANGLE_TRY(updateCurrentTexture(display));\n\n    return angle::Result::Continue;\n}"
             "    mDisplay = display;\n\n    ANGLE_TRY(configureSurface(display, size));\n\n    return angle::Result::Continue;\n}\n\nangle::Result WindowSurfaceWgpu::acquireTextureForFrame()\n{\n    if (mFrameTextureAcquired || mDisplay == nullptr)\n    {\n        return angle::Result::Continue;\n    }\n    mFrameTextureAcquired = true;\n\n    // Reconfiguring the surface destroys the swap-chain textures, so a pending\n    // resize has to be applied *before* the frame's texture is taken.\n    gl::Extents size;\n    ANGLE_TRY(getCurrentWindowSize(mDisplay, &size));\n    if (size != mCurrentSurfaceSize)\n    {\n        ANGLE_TRY(configureSurface(mDisplay, size));\n    }\n\n    return updateCurrentTexture(mDisplay);\n}"

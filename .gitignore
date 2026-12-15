@@ -3,6 +3,7 @@ build/
 out/
 out-wasm/
 out-wasm-pthread/
+*sdk/
 cmake-build-*/
 *.o
 *.a

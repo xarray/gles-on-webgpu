@@ -184,6 +184,17 @@ void RenderPipelineDesc::setCullMode(gl::CullFaceMode cullMode, bool cullFaceEna
     SetBitField(mPrimitiveState.cullMode, gl_wgpu::GetCullMode(cullMode, cullFaceEnabled));
 }
 
+bool RenderPipelineDesc::setFlipFrontFace(bool flipFrontFace)
+{
+    const uint8_t value = flipFrontFace ? 1 : 0;
+    if (mPrimitiveState.flipFrontFace == value)
+    {
+        return false;
+    }
+    SetBitField(mPrimitiveState.flipFrontFace, value);
+    return true;
+}
+
 bool RenderPipelineDesc::setColorWriteMask(size_t colorIndex, bool r, bool g, bool b, bool a)
 {
     PackedColorTargetState &colorTarget = mColorTargetStates[colorIndex];
@@ -365,7 +376,16 @@ angle::Result RenderPipelineDesc::createPipeline(ContextWgpu *context,
     {
         pipelineDesc.primitive.stripIndexFormat = WGPUIndexFormat_Undefined;
     }
-    pipelineDesc.primitive.frontFace = UnpackFrontFace(mPrimitiveState.frontFace);
+    WGPUFrontFace frontFace = UnpackFrontFace(mPrimitiveState.frontFace);
+    if (mPrimitiveState.flipFrontFace)
+    {
+        // Writing to an FBO in this backend mirrors gl_Position.y in the vertex shader to match
+        // GL's texture origin (see ContextWgpu::handleDirtyDriverUniforms). The mirror reverses
+        // the winding of every triangle, so the pipeline has to swap which winding is front or
+        // GL_CULL_FACE would discard the front faces and draw the back side of the model.
+        frontFace = (frontFace == WGPUFrontFace_CCW) ? WGPUFrontFace_CW : WGPUFrontFace_CCW;
+    }
+    pipelineDesc.primitive.frontFace = frontFace;
     pipelineDesc.primitive.cullMode  = static_cast<WGPUCullMode>(mPrimitiveState.cullMode);
 
     size_t attribCount = 0;

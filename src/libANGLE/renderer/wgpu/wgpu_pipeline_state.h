@@ -38,7 +38,9 @@ struct PackedPrimitiveState final
     uint8_t stripIndexFormat : kIndexFormatBitCount;
     uint8_t frontFace : kFrontFaceBitCount;
     uint8_t cullMode : kCullModeBitCount;
-    uint8_t pad0 : 1;
+    // Set when the vertex shader mirrors gl_Position.y (see ContextWgpu's flipXY
+    // driver uniform), which reverses triangle winding at rasterization.
+    uint8_t flipFrontFace : 1;
 };
 
 constexpr size_t kPackedPrimitiveStateSize = sizeof(PackedPrimitiveState);
@@ -140,6 +142,7 @@ class RenderPipelineDesc final
 
     void setFrontFace(GLenum frontFace);
     void setCullMode(gl::CullFaceMode cullMode, bool cullFaceEnabled);
+    bool setFlipFrontFace(bool flipFrontFace);
     bool setColorWriteMask(size_t colorIndex, bool r, bool g, bool b, bool a);
 
     bool setBlendEnabled(size_t colorIndex, bool enabled);

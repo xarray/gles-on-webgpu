@@ -750,6 +750,17 @@ angle::Result ContextWgpu::syncState(const gl::Context *context,
                 setColorAttachmentFormats(framebufferWgpu->getCurrentColorAttachmentFormats());
                 setDepthStencilFormat(framebufferWgpu->getCurrentDepthStencilAttachmentFormat());
 
+                // The vertex shader mirrors gl_Position.y when the draw framebuffer and clip
+                // origin disagree (see handleDirtyDriverUniforms), which reverses triangle
+                // winding; keep the pipeline front face in sync with that mirror.
+                const bool flipYInVertexShader =
+                    framebufferWgpu->flipY() !=
+                    (glState.getClipOrigin() == gl::ClipOrigin::LowerLeft);
+                if (mRenderPipelineDesc.setFlipFrontFace(flipYInVertexShader))
+                {
+                    invalidateCurrentRenderPipeline();
+                }
+
                 // May modify framebuffer size, so invalidate driver uniforms which contain the
                 // framebuffer size.
                 invalidateDriverUniforms();
@@ -1053,9 +1064,23 @@ angle::Result ContextWgpu::syncState(const gl::Context *context,
             case gl::state::DIRTY_BIT_PATCH_VERTICES:
                 break;
             case gl::state::DIRTY_BIT_CLIP_CONTROL:
+            {
                 // Driver uniforms are calculated using the clip control state.
                 invalidateDriverUniforms();
+
+                // Clip control also changes whether the vertex shader mirrors gl_Position.y,
+                // and therefore which winding the pipeline must treat as front.
+                const FramebufferWgpu *framebufferWgpu =
+                    webgpu::GetImpl(context->getState().getDrawFramebuffer());
+                const bool flipYInVertexShader =
+                    framebufferWgpu->flipY() !=
+                    (glState.getClipOrigin() == gl::ClipOrigin::LowerLeft);
+                if (mRenderPipelineDesc.setFlipFrontFace(flipYInVertexShader))
+                {
+                    invalidateCurrentRenderPipeline();
+                }
                 break;
+            }
             case gl::state::DIRTY_BIT_EXTENDED:
             {
                 for (auto extendedIter    = extendedDirtyBits.begin(),

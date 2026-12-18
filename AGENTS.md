@@ -274,7 +274,15 @@ eight interleaved draws into scissor bands, three frames, each frame read back.
   `lvp_icd.json`.
 * **Headless Chrome cannot create the WebGPU canvas swap chain**, so the wasm
   build cannot be screenshot-tested headlessly. That is why the deferred
-  pipeline is exercised through the EGL pbuffer instead.
+  pipeline is exercised through the EGL pbuffer instead. On Linux, a real Chrome
+  run with `--ozone-platform=x11 --no-sandbox --disable-gpu-sandbox
+  --enable-unsafe-webgpu --enable-features=Vulkan --use-angle=vulkan` can verify
+  the canvas path.
+* **Canvas format preference.** `WindowSurfaceWgpu::initializeImpl()` picks the
+  surface's first advertised format (the browser/Dawn preferred one) when it is
+  `RGBA8Unorm` or `BGRA8Unorm`. Using the EGL config format instead triggers an
+  extra canvas copy and the Dawn warning `configured with a different format
+  than is preferred`.
 * Configure warnings such as
   `maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 500000 to 16`
   come from Dawn's limits and are expected.
@@ -309,10 +317,11 @@ table is in [TODO_DEFERRED_PIPELINE.md](TODO_DEFERRED_PIPELINE.md).
 
 Still open, and where it is tracked:
 
-* **P2 performance** — the default-uniform churn is gone (see the arena notes in
-  section 7), but uncompressed texture uploads still use one staging buffer per
-  update, and the depth mirror pass runs for every depth-textured FBO even when
-  the texture is never sampled. Both correctness-neutral, both in the TODO.
+* **P2 performance** — done: default uniforms use the arena (section 7),
+  uncompressed texture uploads go through `queueWriteTexture` with CPU-side
+  texels instead of a staging buffer, and the depth mirror pass only runs for
+  depth textures that have been bound to a sampler (lazily refreshed before the
+  first sampling draw, then after every depth-writing pass).
 * **P3 optional features** — comparison ("shadow") samplers and arrays of
   samplers; see the TODO.
 * **P4 small GLES gaps** — `GL_TRIANGLE_FAN`, `GL_FRONT_AND_BACK` culling,

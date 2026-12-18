@@ -246,6 +246,34 @@ angle::Result ProgramExecutableWgpu::getSamplerAndTextureBindGroup(
     return angle::Result::Continue;
 }
 
+angle::Result ProgramExecutableWgpu::refreshBoundDepthMirrors(ContextWgpu *contextWgpu)
+{
+    const gl::ActiveTexturesCache &completeTextures =
+        contextWgpu->getState().getActiveTexturesCache();
+
+    for (const gl::SamplerBinding &samplerBinding : mExecutable->getSamplerBindings())
+    {
+        for (uint32_t arrayElement = 0; arrayElement < samplerBinding.textureUnitsCount;
+             ++arrayElement)
+        {
+            GLuint textureUnit = samplerBinding.getTextureUnit(
+                mExecutable->getSamplerBoundTextureUnits(), arrayElement);
+            gl::Texture *texture = completeTextures[textureUnit];
+            if (!texture)
+            {
+                continue;
+            }
+            webgpu::ImageHelper *image = webgpu::GetImpl(texture)->getImage();
+            if (image && image->isDepthMirrorCandidate() &&
+                image->hasPendingDepthMirrorRefresh())
+            {
+                ANGLE_TRY(contextWgpu->getUtils()->mirrorDepth(contextWgpu, image));
+            }
+        }
+    }
+    return angle::Result::Continue;
+}
+
 angle::Result ProgramExecutableWgpu::resizeUniformBlockMemory(
     const gl::ShaderMap<size_t> &requiredBufferSize)
 {

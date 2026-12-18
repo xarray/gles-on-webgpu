@@ -335,11 +335,11 @@ onto this backend has to account for them:
 * **`GL_TRIANGLE_FAN` draws are dropped**, and `GL_FRONT_AND_BACK` culls nothing.
 * **Transform feedback, queries, fences, sync and compute are no-ops**: queries
   return 0, sync objects are always signalled.
-* **Uniform updates go through a shared arena.** A uniform change costs one
-  `queueWriteBuffer` into a per-context buffer and a dynamic offset, not a new
-  WebGPU object; the remaining per-frame costs are a staging buffer per
-  uncompressed texture upload and one depth-mirror pass per depth-textured FBO
-  (the P2 items in [TODO_DEFERRED_PIPELINE.md](TODO_DEFERRED_PIPELINE.md)).
+* **Uniform updates go through a shared arena and texture uploads through
+  `queueWriteTexture`.** A uniform change costs one `queueWriteBuffer` into a
+  per-context buffer and a dynamic offset, not a new WebGPU object; texture
+  uploads keep their texels in CPU memory until the queue write. A depth mirror
+  pass only runs for depth textures that have been bound to a sampler.
 
 ## Roadmap
 

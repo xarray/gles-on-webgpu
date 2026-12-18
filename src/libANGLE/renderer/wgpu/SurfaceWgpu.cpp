@@ -346,6 +346,30 @@ angle::Result WindowSurfaceWgpu::initializeImpl(const egl::Display *display)
     const egl::Config *config = mState.config;
     ASSERT(config->renderTargetFormat != GL_NONE);
     mSurfaceTextureFormat = &displayWgpu->getFormat(config->renderTargetFormat);
+
+    // Prefer the surface's first advertised format (the browser/Dawn preferred swap-chain
+    // format) when it is one of the 8-bit RGBA layouts: using another one makes the
+    // browser insert an extra copy when presenting the canvas.
+    if (surfaceCapabilities.formatCount > 0)
+    {
+        GLenum preferredGLFormat = GL_NONE;
+        switch (surfaceCapabilities.formats[0])
+        {
+            case WGPUTextureFormat_RGBA8Unorm:
+                preferredGLFormat = GL_RGBA8;
+                break;
+            case WGPUTextureFormat_BGRA8Unorm:
+                preferredGLFormat = GL_BGRA8_EXT;
+                break;
+            default:
+                break;
+        }
+        if (preferredGLFormat != GL_NONE)
+        {
+            mSurfaceTextureFormat = &displayWgpu->getFormat(preferredGLFormat);
+        }
+    }
+
     ANGLE_UNSAFE_TODO(
         ASSERT(std::find(surfaceCapabilities.formats,
                          surfaceCapabilities.formats + surfaceCapabilities.formatCount,

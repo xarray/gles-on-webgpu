@@ -915,9 +915,7 @@ angle::Result UtilsWgpu::mirrorDepth(ContextWgpu *context, ImageHelper *depthIma
     // multisampled attachments are not sampled this way. Depth renderbuffers have no
     // TextureBinding usage, so requiring it also skips the default framebuffer's depth
     // attachment.
-    if (depthDesc.dimension != WGPUTextureDimension_2D || depthDesc.sampleCount != 1 ||
-        depthDesc.size.depthOrArrayLayers != 1 ||
-        (depthDesc.usage & WGPUTextureUsage_TextureBinding) == 0)
+    if (!depthImage->isDepthMirrorCandidate())
     {
         return angle::Result::Continue;
     }
@@ -977,6 +975,7 @@ angle::Result UtilsWgpu::mirrorDepth(ContextWgpu *context, ImageHelper *depthIma
     commandBuffer.draw(3, 1, 0, 0);
 
     ANGLE_TRY(context->endRenderPass(webgpu::RenderPassClosureReason::CopyImage));
+    depthImage->clearDepthMirrorDirty();
 
     return angle::Result::Continue;
 }

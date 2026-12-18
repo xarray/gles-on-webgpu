@@ -1378,7 +1378,17 @@ angle::Result ContextWgpu::endRenderPass(webgpu::RenderPassClosureReason closure
     {
         webgpu::ImageHelper *depthImage = mDepthMirrorImage;
         mDepthMirrorImage               = nullptr;
-        ANGLE_TRY(mUtils.mirrorDepth(this, depthImage));
+        if (depthImage->isDepthMirrorInitialized())
+        {
+            ANGLE_TRY(mUtils.mirrorDepth(this, depthImage));
+        }
+        else
+        {
+            // No sampler has ever bound this depth texture, so skip the pass for now. If one
+            // does later, refreshBoundDepthMirrors() brings the mirror up to date before the
+            // draw that samples it.
+            depthImage->markDepthMirrorDirty();
+        }
     }
 
     return angle::Result::Continue;
@@ -1417,6 +1427,13 @@ angle::Result ContextWgpu::setupDraw(const gl::Context *context,
     ProgramExecutableWgpu *executableWgpu = webgpu::GetImpl(mState.getProgramExecutable());
     if (executableWgpu->checkDirtyUniforms() || executableWgpu->hasDirtySamplerBindings())
     {
+        if (executableWgpu->hasDirtySamplerBindings())
+        {
+            // P2: the mirror passes for sampled depth textures are deferred until a draw
+            // actually samples them. This has to happen before the dirty-bit loop opens the
+            // draw's render pass, since mirrorDepth records a render pass of its own.
+            ANGLE_TRY(executableWgpu->refreshBoundDepthMirrors(this));
+        }
         mDirtyBits.set(DIRTY_BIT_BIND_GROUPS);
     }
 

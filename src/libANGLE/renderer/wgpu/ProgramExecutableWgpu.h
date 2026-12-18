@@ -37,6 +37,9 @@ class ProgramExecutableWgpu : public ProgramExecutableImpl
                                                 const uint32_t **outDynamicOffsets);
     angle::Result getSamplerAndTextureBindGroup(ContextWgpu *contextWgpu,
                                                 webgpu::BindGroupHandle *outBindGroup);
+    // P2: refresh the depth mirrors of the depth textures this program samples, before a draw
+    // that uses them. A texture never bound to a sampler therefore never pays for a mirror pass.
+    angle::Result refreshBoundDepthMirrors(ContextWgpu *contextWgpu);
 
     angle::Result resizeUniformBlockMemory(const gl::ShaderMap<size_t> &requiredBufferSize);
 

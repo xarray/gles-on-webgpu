@@ -355,14 +355,6 @@ angle::Result ImageHelper::stageTextureUpload(ContextWgpu *contextWgpu,
     {
         return angle::Result::Continue;
     }
-    mProcTable                  = webgpu::GetProcs(contextWgpu);
-    webgpu::DeviceHandle device = contextWgpu->getDevice();
-    gl::LevelIndex levelGL(index.getLevelIndex());
-    BufferHelper bufferHelper;
-    WGPUBufferUsage usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
-    ANGLE_TRY(
-        bufferHelper.initBuffer(mProcTable, device, allocationSize, usage, MapAtCreation::Yes));
-    LoadImageFunctionInfo loadFunctionInfo;
     // A Format built from a GL format that WebGPU cannot represent has no load-function table at
     // all (or none for this (format, type) pair), and calling into it would jump through a null
     // function pointer.  Skipping the upload leaves the texture in its initialised (zero) state.
@@ -370,27 +362,34 @@ angle::Result ImageHelper::stageTextureUpload(ContextWgpu *contextWgpu,
     {
         return angle::Result::Continue;
     }
-    loadFunctionInfo = webgpuFormat.getTextureLoadFunction(type);
+    LoadImageFunctionInfo loadFunctionInfo = webgpuFormat.getTextureLoadFunction(type);
     if (loadFunctionInfo.loadFunction == nullptr)
     {
         return angle::Result::Continue;
     }
-    uint8_t *data                          = bufferHelper.getMapWritePointer(0, allocationSize);
+
+    mProcTable = webgpu::GetProcs(contextWgpu);
+    gl::LevelIndex levelGL(index.getLevelIndex());
+
+    // Keep the texels in CPU memory until the update is flushed, then hand them to
+    // queueWriteTexture (see flushSingleLevelUpdates), like compressed uploads do. A
+    // mapped-at-creation staging buffer per update counts against the browser's fixed
+    // memory budget until it is destroyed.
+    std::vector<uint8_t> staging(allocationSize, 0);
     loadFunctionInfo.loadFunction(contextWgpu->getImageLoadContext(), glExtents.width,
                                   glExtents.height, glExtents.depth, pixels, inputRowPitch,
-                                  inputDepthPitch, data, outputRowPitch, outputDepthPitch);
-    ANGLE_TRY(bufferHelper.unmap());
+                                  inputDepthPitch, staging.data(), outputRowPitch, outputDepthPitch);
 
     WGPUTexelCopyBufferLayout textureDataLayout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     textureDataLayout.bytesPerRow               = outputRowPitch;
     textureDataLayout.rowsPerImage              = glExtents.height;
 
-    GLint layerIndex = index.hasLayer() ? index.getLayerIndex() : 0;
-
     appendSubresourceUpdate(
         levelGL,
-        SubresourceUpdate(UpdateSource::Texture, levelGL, layerIndex, index.getLayerCount(),
-                          bufferHelper.getBuffer(), textureDataLayout));
+        SubresourceUpdate(UpdateSource::Texture, levelGL,
+                          static_cast<uint32_t>(index.hasLayer() ? index.getLayerIndex() : 0),
+                          static_cast<uint32_t>(index.getLayerCount()), std::move(staging),
+                          textureDataLayout));
     return angle::Result::Continue;
 }
 
@@ -491,6 +490,7 @@ void ImageHelper::resetImage()
     mTextureDescriptor   = WGPU_TEXTURE_DESCRIPTOR_INIT;
     mMirrorTexture       = nullptr;
     mMirrorInitialized   = false;
+    mMirrorDirty         = false;
     mInitialized         = false;
     mFirstAllocatedLevel = gl::LevelIndex(0);
     mCompressionBlockWidth  = 1;
@@ -770,6 +770,14 @@ angle::Result ImageHelper::createDepthOnlyFullView(TextureViewHandle &textureVie
     return createTextureView(mFirstAllocatedLevel, mTextureDescriptor.mipLevelCount, 0,
                              mTextureDescriptor.size.depthOrArrayLayers, textureViewOut,
                              WGPUTextureViewDimension_2D, aspect, WGPUTextureFormat_Undefined);
+}
+
+bool ImageHelper::isDepthMirrorCandidate() const
+{
+    return isDepthFormat() && mTextureDescriptor.dimension == WGPUTextureDimension_2D &&
+           mTextureDescriptor.sampleCount == 1 &&
+           mTextureDescriptor.size.depthOrArrayLayers == 1 &&
+           (mTextureDescriptor.usage & WGPUTextureUsage_TextureBinding) != 0;
 }
 
 angle::Result ImageHelper::getDepthMirrorView(const DawnProcTable *wgpu,

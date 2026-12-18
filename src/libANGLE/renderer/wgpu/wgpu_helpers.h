@@ -240,6 +240,14 @@ class ImageHelper : public angle::Subject
     angle::Result getDepthMirrorView(const DawnProcTable *wgpu,
                                      DeviceHandle device,
                                      TextureViewHandle &textureViewOut);
+    // P2: a depth texture that has never been sampled needs no mirror pass. The mirror is
+    // refreshed lazily, right before a draw that actually samples it, and eagerly after every
+    // later depth-writing pass once the mirror exists.
+    bool isDepthMirrorCandidate() const;
+    bool isDepthMirrorInitialized() const { return mMirrorInitialized; }
+    bool hasPendingDepthMirrorRefresh() const { return !mMirrorInitialized || mMirrorDirty; }
+    void markDepthMirrorDirty() { mMirrorDirty = true; }
+    void clearDepthMirrorDirty() { mMirrorDirty = false; }
     angle::Result createTextureView(gl::LevelIndex targetLevel,
                                     uint32_t levelCount,
                                     uint32_t layerIndex,
@@ -285,6 +293,7 @@ class ImageHelper : public angle::Subject
     // can be sampled through a regular `sampler2D`. Lazily created on first use.
     TextureHandle mMirrorTexture;
     bool mMirrorInitialized = false;
+    bool mMirrorDirty       = false;
 
     std::vector<std::vector<SubresourceUpdate>> mSubresourceQueue;
 };

@@ -21,52 +21,39 @@ tracked here.
 
 The offscreen pbuffer path (the only CI path) is clean, but the interactive
 canvas build (`osgverse/wasm/wgpu_pbr_demo`, the `#canvas` window surface) shows
-problems the offscreen run cannot. Reported symptoms: the picture flickers
-constantly, near geometry shows shadow artifacts, and the scene does not look
-like `osgVerse_Viewer`. These need a real browser to reproduce — headless Chrome
-cannot create a canvas swap chain (see [AGENTS.md § 8](AGENTS.md#8-environment-quirks)).
+problems the offscreen run cannot. These need a real browser to reproduce —
+headless Chrome cannot create a canvas swap chain (see
+[AGENTS.md § 8](AGENTS.md#8-environment-quirks)).
 
-The IBL half of item 4 is now done: the demo loads the baked `barcelona.ibl.rseq`
-from `assets/skyboxes` instead of generating the IBL at run time. What is left,
-in the order it should be tackled, is item 1 (flicker), item 3 (close-up shadow
-precision) and the remaining bullet points of item 4. Item 2 needs no action.
+Resolved since the first report:
 
-### 1. Flicker — `Destroyed texture used in a submit` (every frame)
+* **Flicker / `Destroyed texture used in a submit`** — the shader-compilation
+  and error-scope waits that suspended a frame mid-task are gone
+  (`avoidWaitAny`), and `acquireTextureForFrame()` only marks the frame acquired
+  after the texture was actually obtained. A real-Chrome run (Linux, real GPU,
+  30 s / 1500 frames) shows no such error.
+* **Canvas format warning** — `WindowSurfaceWgpu::initializeImpl` now uses the
+  surface's first advertised (preferred) format when it is RGBA8/BGRA8 unorm, so
+  the browser no longer inserts an extra canvas copy.
+* **`Get screen size 0 x 0`** — under Emscripten `obtainScreenResolution()` reads
+  the canvas size (falling back to the browser screen size) instead of the
+  desktop display settings.
+* **`.ibl.rseq` IBL load** — the demo loads the baked `barcelona.ibl.rseq`.
+* **Empty file loader error** — not reproduced on the current build.
 
-Every frame logs
+Still open (verify in a real browser):
 
-```
-ERR: DisplayWgpu.cpp (operator()): Error: 2 - message: Destroyed texture
-  [Texture (unlabeled 800x600 px, TextureFormat::BGRA8Unorm)] used in a submit.
-  - While calling [Queue].Submit([[CommandBuffer]])
-```
+### 1. Close-up shadow precision
 
-`800x600 BGRA8Unorm` is the canvas swap-chain texture, so a command buffer
-submitted in a frame still references a canvas texture the browser handed out for
-an earlier frame (the browser invalidates it when the frame's JavaScript task
-ends). The Emscripten build re-acquires it once per frame via
-`WindowSurfaceWgpu::acquireTextureForFrame()`, called from `FramebufferWgpu`
-(clear / draw / `syncState` / `flushDeferredClears`) and reset at the end of
-`swapImpl` — all of that lives in the `GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm"`
-patches at the bottom of [cmake/angle.cmake](cmake/angle.cmake). Some submit
-escapes that window. Candidates to check, in order:
-
-* `mFrameTextureAcquired` is only cleared in `swapImpl`. A frame that flushes
-  more than once (a `glFlush` or FBO boundary between the surface pass and the
-  swap, or more than one `eglSwapBuffers` per `osgViewer::frame()`), or a frame
-  that never reaches `swapImpl`, leaves the flag set so the next frame reuses a
-  dead view. Instrument the acquire/reset and the `ContextWgpu::flush` submit
-  sites and count them per frame.
-* `mColorAttachment.renderTarget` keeps the previous frame's texture view between
-  frames, so any command that opens the default framebuffer *before*
-  `AcquireSurfaceTextureForFrame` runs records the stale view. The current guards
-  only cover the clear / draw / sync paths that were found earlier.
-* Asyncify may split the frame's JavaScript task (shader compilation, a wait), and
-  the browser invalidates the canvas texture at the end of the task — the same
-  reason `initializeImpl()` had to stop taking a texture (see the patch comment).
-
-A fix has to be verified in a browser: a short log of `acquire → submit → reset`
-per frame should show exactly one acquire between two resets once it is right.
+The shadow depth lives in an `RGBA16F` **colour** channel (~10-bit mantissa)
+rather than a depth texture, and the PCF bias / `ShadowPoissonRadius` / cascade
+texel sizing come from the desktop GL path, so close-range acne or banding may
+still need a WebGPU-specific bias. The demo now raises
+`shadowPlaneFixedBias` to `5.0e-4` (one half-float quantization step around
+z = 1); verify whether closer geometry needs more. Also confirm the monomorphized
+`getShadowValue_PossionPCF` really received the caller's `sampler2D` and
+`RandomTexture`, not a stale global (see the `MonomorphizeUnsupportedFunctions`
+notes in [AGENTS.md § 6](AGENTS.md#6-wgsl-translator-notes)).
 
 ### 2. Main light — checked, it is present (no action)
 
@@ -82,17 +69,7 @@ confirming while debugging: `_lightGeode` is added to `_root` without a
 getLightNumber()` (or the first column of the parameter table) to be sure the
 drawable is culled into `LightGlobalManager` and actually reaches the table.
 
-### 3. Close-up shadow precision
-
-The shadow depth lives in an `RGBA16F` **colour** channel (~10-bit mantissa)
-rather than a depth texture, and the PCF bias / `ShadowPoissonRadius` / cascade
-texel sizing come from the desktop GL path, so close-range acne or banding may
-still need a WebGPU-specific bias. Also confirm the monomorphized
-`getShadowValue_PossionPCF` really received the caller's `sampler2D` and
-`RandomTexture`, not a stale global (see the `MonomorphizeUnsupportedFunctions`
-notes in [AGENTS.md § 6](AGENTS.md#6-wgsl-translator-notes)).
-
-### 4. Lighting / IBL — the `.ibl.rseq` load is fixed, the rest remains
+### 3. Lighting / IBL — TBO fallback remains
 
 The demo used to pass an empty sky name, so `StandardPipelineParameters` could
 not find a `.ibl.rseq` and generated the IBL at run time from the stand-in sky
@@ -101,16 +78,16 @@ gradient (`Error reading file .ibl.rseq: file not handled`). It now passes
 `barcelona.ibl.rseq`, and links the `hdr` and `verse_image` readers, so the
 desktop viewer's baked BRDF LUT, prefiltered environment and irradiance are used
 and the run-once Prefilter / IrrConvolution stages are gone. The remaining
-differences from the desktop viewer:
+difference from the desktop viewer:
 
 * `GL_MAX_TEXTURE_BUFFER_SIZE = 0` makes the light module fall back to the
   `Texture2D` light table and disables light clustering, so a scene with many
-  lights will look and perform differently.
-* `[Utilities] Get screen size 0 x 0` is logged before the canvas is realized;
-  check nothing downstream (SSAO/SSGI kernel scale, cluster grid) latches that
-  value instead of the real viewport.
-* `error: Error reading file : file not handled` (empty name) is printed right
-  after the sky is loaded; find which loader is asked for an empty file.
+  lights will look and perform differently. The current demo only has one light,
+  so this does not change its picture; enabling clustering would need a
+  texture2D version of the two cluster buffers and their `texelFetch` reads.
+* `[Utilities] Get screen size 0 x 0` is fixed for the canvas build (see above).
+* `error: Error reading file : file not handled` (empty name) is not reproduced
+  on the current build.
 
 ## Done — keep the tests passing
 
@@ -142,18 +119,21 @@ and versioned builtin symbols.
 
 ---
 
-## P2 — performance: what is left
+## P2 — performance: done
 
-* **One staging buffer per uncompressed texture upload.** Compressed uploads
-  already go through `queueWriteTexture`; uncompressed ones still create a
-  staging buffer and map it per update. Batch them into one linear staging
-  buffer per frame, the way default uniforms now use an arena.
-* **The depth mirror pass is unconditional.** Every render pass that writes a
-  depth *texture* attachment runs the mirror pass, even when that texture is
-  never bound to a sampler (a depth texture used only for readback pays for it).
-  Skipping it needs dirty tracking at sampler-bind time *and* must not delay the
-  mirror by a frame: the first frame that samples the texture would then read an
-  empty mirror.
+* **Uncompressed texture uploads no longer allocate a staging buffer per
+  update.** `ImageHelper::stageTextureUpload` keeps the converted texels in CPU
+  memory in the `SubresourceUpdate`, the same way compressed uploads do, and
+  `flushSingleLevelUpdates` hands them to `queueWriteTexture`. No mapped or
+  copy buffer is created for an upload.
+* **The depth mirror pass is lazy.** A depth texture that has never been bound to
+  a sampler skips the mirror pass (`ContextWgpu::endRenderPass` only marks it
+  dirty). The first draw that samples it refreshes the mirror right before its
+  render pass opens
+  (`ProgramExecutableWgpu::refreshBoundDepthMirrors`), and from then on each
+  depth-writing pass keeps it up to date as before. A depth texture used only
+  for readback therefore never pays for a mirror pass, and there is no
+  one-frame delay on first sampling.
 * Pipeline cache keys are **fine** as they are: `RenderPipelineDesc::hash()`
   hashes the whole structure and `operator==` is a `memcmp`, so per-attachment
   formats, blend, depth mask and every new field automatically join the key.

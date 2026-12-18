@@ -31,7 +31,7 @@ Status words used below:
 | EGL display / config / context | supported |
 | EGL pbuffer surfaces | supported (needs the pbuffer-limits patch, see below) |
 | EGL window surfaces | partial — X11 only, and only if built with `GLES_ON_WEBGPU_ENABLE_X11=ON` |
-| Buffers, vertex attributes, VAOs | partial — no default (disabled) vertex attributes |
+| Buffers, vertex attributes, VAOs | supported — including default (disabled) vertex attribute values |
 | Drawing: points / lines / triangle strips / instancing | supported |
 | Drawing: `GL_TRIANGLE_FAN` | **not implemented** — the draw call is dropped |
 | Drawing: indirect and multi-draw | **not implemented** |
@@ -113,9 +113,10 @@ webgpuTextureClientBuffer
 * Vertex buffers, vertex attributes, element-index buffers (including
   `GL_UNSIGNED_INT`) and VAOs are supported. `maxVertexAttributes` is the
   WebGPU vertex-buffer limit, because each attribute may bind its own buffer.
-* **Default (disabled) vertex attributes are not implemented** — a draw that
-  reads an array that is not enabled hits `UNIMPLEMENTED()` in
-  `ContextWgpu::handleDirtyVertexBuffers()`.
+* Default (disabled) vertex attributes are supported: a location the shader reads
+  but the vertex array does not enable becomes a WebGPU constant attribute
+  (`arrayStride` 0) carrying GL's current generic value, uploaded per draw into a
+  per-context arena (see `ContextWgpu::uploadDefaultVertexAttribute()`).
 * Supported buffer binding targets: `GL_ARRAY_BUFFER`, `GL_ELEMENT_ARRAY_BUFFER`,
   `GL_UNIFORM_BUFFER`, `GL_PIXEL_PACK_BUFFER` and `GL_PIXEL_UNPACK_BUFFER`.
   **Not implemented:** `GL_SHADER_STORAGE_BUFFER`,
@@ -176,9 +177,10 @@ Point size is fixed at 1 and line width is fixed at 1
   screen pass when the render pass that wrote the depth attachment ends
   (`UtilsWgpu::mirrorDepth()`), and binds that mirror for `sampler2D`
   (`ProgramExecutableWgpu::getSamplerAndTextureBindGroup()`). The mirror costs
-  one extra texture and one extra pass per depth-sampled FBO per frame, and
-  16-bit precision is only enough for position reconstruction, not exact depth
-  comparisons.
+  one extra texture and one extra pass per render pass that writes a depth
+  texture once that texture has been bound to a sampler (a depth texture only
+  read back never gets a mirror pass), and 16-bit precision is only enough for
+  position reconstruction, not exact depth comparisons.
 * **Not implemented:** arrays of samplers, incomplete textures (a sampler bound
   to an incomplete texture aborts the draw), and shadow samplers
   (`sampler2DShadow` / `GL_COMPARE_REF_TO_TEXTURE`). See

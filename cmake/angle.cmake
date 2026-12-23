@@ -183,9 +183,13 @@ function(angle_portable_source rel_path out_var)
             # Compressed textures (S3TC/DXT and friends) need the optional BC
             # feature; without it the browser refuses to create a bc*-unorm
             # texture, and the textures in Sponza.osgb are DXT5/DXT1.
+            # RGBA32F textures are unfilterable unless the optional
+            # float32-filterable feature is enabled, while GLES exposes them as
+            # ordinary sampler2D textures (OES_texture_float, sampler2D + float
+            # layout); request it as well so 32-bit float textures keep working.
             angle_patched_source("${rel_path}"
                 "    std::vector<WGPUFeatureName> requiredFeatures;  // empty for now"
-                "    std::vector<WGPUFeatureName> requiredFeatures;\n    if (wgpuAdapterHasFeature(mAdapter.get(), WGPUFeatureName_TextureCompressionBC))\n    {\n        requiredFeatures.push_back(WGPUFeatureName_TextureCompressionBC);\n    }"
+                "    std::vector<WGPUFeatureName> requiredFeatures;\n    if (wgpuAdapterHasFeature(mAdapter.get(), WGPUFeatureName_TextureCompressionBC))\n    {\n        requiredFeatures.push_back(WGPUFeatureName_TextureCompressionBC);\n    }\n    if (wgpuAdapterHasFeature(mAdapter.get(), WGPUFeatureName_Float32Filterable))\n    {\n        requiredFeatures.push_back(WGPUFeatureName_Float32Filterable);\n    }"
                 _patched "${_patched}")
 
             # The backend blocks on every shader-module compilation and on every
@@ -445,6 +449,87 @@ function(angle_portable_source rel_path out_var)
         endif()
     endif()
 
+    if(rel_path STREQUAL "src/libANGLE/renderer/wgpu/wgpu_pipeline_state.h")
+        # WGPUVertexFormat values go up to 0x2A (Snorm10_10_10_2); 5 bits is not
+        # enough, Uint32/0x20 and every other wider integer vertex format would
+        # be truncated to WGPUVertexFormat_Undefined and fail pipeline creation.
+        angle_patched_source("${rel_path}"
+            "constexpr uint32_t kVertexFormatBitCount = 5;"
+            "constexpr uint32_t kVertexFormatBitCount = 6;"
+            _patched)
+        angle_patched_source("${rel_path}"
+            "    uint8_t format : kVertexFormatBitCount;\n    uint8_t pad1 : 3;"
+            "    uint8_t format : kVertexFormatBitCount;\n    uint8_t pad1 : 2;"
+            _patched "${_patched}")
+        # The divisor of a vertex attribute is not tracked by the backend at all, so
+        # RenderPipelineDesc always emitted WGPUVertexStepMode_Undefined (which WebGPU
+        # interprets as per-vertex stepping).  Instanced attributes such as osgVerse's
+        # Gaussian user index were then read per vertex instead of per instance, giving
+        # every instance the same few attribute values.  Keep one bit for the step mode.
+        angle_patched_source("${rel_path}"
+            "    uint8_t format : kVertexFormatBitCount;\n    uint8_t pad1 : 2;"
+            "    uint8_t format : kVertexFormatBitCount;\n    uint8_t instanceStep : 1;\n    uint8_t pad1 : 1;"
+            _patched "${_patched}")
+        set(${out_var} "${_patched}" PARENT_SCOPE)
+        return()
+    endif()
+
+    if(rel_path STREQUAL "src/libANGLE/renderer/wgpu/wgpu_pipeline_state.cpp")
+        # A non-zero glVertexAttribDivisor() means the attribute advances once per instance,
+        # which WebGPU expresses with WGPUVertexStepMode_Instance.  The backend used to leave
+        # stepMode undefined (per-vertex stepping), so per-instance attributes (e.g. the
+        # Gaussian splat index array) were read as if they were per-vertex.
+        angle_patched_source("${rel_path}"
+            "        newBufferLayout.stepMode       = WGPUVertexStepMode_Undefined;"
+            "        newBufferLayout.stepMode       = (packedAttrib.enabled && packedAttrib.instanceStep)\n                                             ? WGPUVertexStepMode_Instance\n                                             : WGPUVertexStepMode_Vertex;"
+            _patched)
+        set(${out_var} "${_patched}" PARENT_SCOPE)
+        return()
+    endif()
+
+    if(rel_path STREQUAL "src/libANGLE/renderer/wgpu/VertexArrayWgpu.cpp")
+        # Remember whether the attribute is instanced so the pipeline can select the right
+        # vertex step mode (see the wgpu_pipeline_state.cpp patch).  WebGPU has no divisor
+        # other than 1, so any non-zero divisor steps once per instance.
+        angle_patched_source("${rel_path}"
+            "            SetBitField(mCurrentAttribs[attribIndex].offset, 0);\n            SetBitField(mCurrentAttribs[attribIndex].stride, binding.getStride());"
+            "            SetBitField(mCurrentAttribs[attribIndex].offset, 0);\n            SetBitField(mCurrentAttribs[attribIndex].stride, binding.getStride());\n            SetBitField(mCurrentAttribs[attribIndex].instanceStep, binding.getDivisor() != 0);"
+            _patched)
+        set(${out_var} "${_patched}" PARENT_SCOPE)
+        return()
+    endif()
+
+    if(rel_path STREQUAL "src/compiler/translator/wgsl/TranslatorWGSL.cpp")
+        # The WGSL translator flips gl_Position.y for window surfaces (see
+        # AppendVertexShaderPositionYCorrectionToMain) but, unlike the MSL and
+        # SPIR-V translators (InsertFragCoordCorrection), never corrects
+        # gl_FragCoord.  WebGPU's rasterizer derives gl_FragCoord from the
+        # flipped position, so on a window surface it grows downwards while
+        # GLSL defines it as growing upwards.  Any shader that uses
+        # gl_FragCoord (e.g. osgVerse's 3DGS fragment shader) then sees y
+        # mirrored, which pushes its gaussian kernels far from the fragment
+        # center and discards everything.  Rewrite gl_FragCoord in a private
+        # global with the same expression the other backends use:
+        #   fragCoord.xy = (builtin.xy - renderArea / 2) * flipXY + renderArea / 2
+        angle_patched_source("${rel_path}"
+            "#include \"compiler/translator/tree_util/RunAtTheEndOfShader.h\""
+            "#include \"compiler/translator/tree_util/FindSymbolNode.h\"\n#include \"compiler/translator/tree_util/ReplaceVariable.h\"\n#include \"compiler/translator/tree_util/RunAtTheBeginningOfShader.h\"\n#include \"compiler/translator/tree_util/RunAtTheEndOfShader.h\""
+            _patched)
+
+        angle_patched_source("${rel_path}"
+            "    // Append the assignment as a statement at the end of the shader.\n    return RunAtTheEndOfShader(compiler, root, ifCall, &compiler->getSymbolTable());\n}\n\n}  // namespace"
+            "    // Append the assignment as a statement at the end of the shader.\n    return RunAtTheEndOfShader(compiler, root, ifCall, &compiler->getSymbolTable());\n}\n\n// WebGPU rasterizes with the origin at the top left, so @builtin(position) grows downwards.\n// GLSL defines gl_FragCoord with its origin at the bottom left.  Rewrite gl_FragCoord into a\n// private global with the same correction the MSL and SPIR-V backends apply:\n//\n//     fragCoord.xy = (builtin.xy - renderArea / 2) * flipXY + renderArea / 2\n//\n// On a window surface flipXY.y is -1, which turns the top-down coordinate into GLSL's bottom-up\n// one (y' = height - y); on a pbuffer (flipXY.y = +1) the coordinate is left untouched.\n[[nodiscard]] bool InsertFragCoordCorrection(TCompiler *compiler,\n                                             TIntermBlock *root,\n                                             TSymbolTable *symbolTable,\n                                             const DriverUniform *driverUniforms)\n{\n    // A fragment shader that never reads gl_FragCoord does not need the correction.\n    if (FindSymbolNode(root, ImmutableString(\"gl_FragCoord\")) == nullptr)\n    {\n        return true;\n    }\n\n    const TVariable *fragCoord = static_cast<const TVariable *>(\n        symbolTable->findBuiltIn(ImmutableString(\"gl_FragCoord\"), compiler->getShaderVersion()));\n    if (fragCoord == nullptr)\n    {\n        return true;\n    }\n\n    constexpr ImmutableString kFlippedFragCoordName = ImmutableString(\"ANGLE_flippedFragCoord\");\n\n    TIntermTyped *flipXY = driverUniforms->getFlipXY(symbolTable, DriverUniformFlip::Fragment);\n    TIntermTyped *pivot  = driverUniforms->getHalfRenderArea();\n\n    TType *type = new TType(fragCoord->getType());\n    type->setQualifier(EvqGlobal);\n    TVariable *replacementVar =\n        new TVariable(symbolTable, kFlippedFragCoordName, type, SymbolType::AngleInternal);\n    DeclareGlobalVariable(root, replacementVar);\n\n    // Create the expression \"(builtin.xy - pivot) * flipXY + pivot\".\n    TIntermSwizzle *builtinXY  = new TIntermSwizzle(new TIntermSymbol(fragCoord), {0, 1});\n    TIntermBinary *removePivot = new TIntermBinary(EOpSub, builtinXY, pivot);\n    TIntermBinary *inverseXY   = new TIntermBinary(EOpMul, removePivot, flipXY);\n    TIntermBinary *plusPivot   = new TIntermBinary(EOpAdd, inverseXY, pivot->deepCopy());\n\n    // Keep z and w as they are.  The whole vector is assigned at once because WGSL does not\n    // allow assignments to multi-element swizzles.\n    TIntermSwizzle *builtinZW     = new TIntermSwizzle(new TIntermSymbol(fragCoord), {2, 3});\n    TIntermSequence constructorArgs = {plusPivot, builtinZW};\n    TIntermAggregate *corrected =\n        TIntermAggregate::CreateConstructor(fragCoord->getType(), &constructorArgs);\n    TIntermBinary *assignment =\n        new TIntermBinary(EOpAssign, new TIntermSymbol(replacementVar), corrected);\n\n    // All reads of gl_FragCoord now go through the corrected global, which is initialized at\n    // the beginning of main().\n    if (!ReplaceVariable(compiler, root, fragCoord, replacementVar))\n    {\n        return false;\n    }\n    if (!RunAtTheBeginningOfShader(compiler, root, assignment))\n    {\n        return false;\n    }\n    return compiler->validateAST(root);\n}\n\n}  // namespace"
+            _patched "${_patched}")
+
+        angle_patched_source("${rel_path}"
+            "        if (!AppendVertexShaderDepthCorrectionToMain(this, root, &driverUniforms))\n        {\n            return false;\n        }\n    }"
+            "        if (!AppendVertexShaderDepthCorrectionToMain(this, root, &driverUniforms))\n        {\n            return false;\n        }\n    }\n    else if (getShaderType() == GL_FRAGMENT_SHADER)\n    {\n        if (!InsertFragCoordCorrection(this, root, &getSymbolTable(), &driverUniforms))\n        {\n            return false;\n        }\n    }"
+            _patched "${_patched}")
+
+        set(${out_var} "${_patched}" PARENT_SCOPE)
+        return()
+    endif()
+
     set(${out_var} "${ANGLE_DIR}/${rel_path}" PARENT_SCOPE)
 endfunction()
 
@@ -462,6 +547,7 @@ endfunction()
 # Headers are never part of a source list, so a patched header has to be asked
 # for explicitly. It is generated into the patched tree, which
 # ANGLE_INTERNAL_INCLUDE_DIRS puts in front of the vendored sources.
+angle_portable_source("src/libANGLE/renderer/wgpu/wgpu_pipeline_state.h" _unused)
 if(GLES_ON_WEBGPU_PLATFORM STREQUAL "wasm")
     angle_portable_source("src/common/SimpleMutex.h" _unused)
     angle_portable_source("src/libANGLE/renderer/wgpu/SurfaceWgpu.h" _unused)
